@@ -1,67 +1,281 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ar" dir="rtl">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NOVIX</title>
+<title>NOVIX | Discord Bot</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 
 <style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
 body {
-  margin: 0;
-  background: #080808;
-  color: white;
-  font-family: Arial;
-  text-align: center;
+    font-family: 'Cairo', sans-serif;
+    background: #080808;
+    color: white;
+    min-height: 100vh;
 }
 
 header {
-  padding: 25px;
-  border-bottom: 1px solid #292929;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 7%;
+    border-bottom: 1px solid #222;
 }
 
 .logo {
-  color: #e32645;
-  font-size: 32px;
-  font-weight: bold;
-  letter-spacing: 5px;
+    font-size: 29px;
+    font-weight: 800;
+    letter-spacing: 2px;
 }
 
-main {
-  padding: 120px 15px;
-}
-
-h1 {
-  font-size: 48px;
-}
-
-span {
-  color: #e32645;
-}
-
-p {
-  color: #999;
+.logo span {
+    color: #ed2438;
 }
 
 button {
-  background: #e32645;
-  color: white;
-  border: none;
-  padding: 15px 30px;
-  border-radius: 8px;
-  margin-top: 25px;
+    cursor: pointer;
+    font-family: inherit;
+}
+
+.lang {
+    background: #171717;
+    color: white;
+    border: 1px solid #333;
+    padding: 9px 17px;
+    border-radius: 9px;
+}
+
+.hero {
+    text-align: center;
+    padding: 110px 20px 80px;
+    background: radial-gradient(ellipse at top, #451018 0%, #080808 65%);
+}
+
+.badge {
+    display: inline-block;
+    padding: 7px 17px;
+    border: 1px solid #84202d;
+    border-radius: 30px;
+    color: #ff596b;
+    font-size: 13px;
+    margin-bottom: 25px;
+}
+
+h1 {
+    font-size: clamp(45px, 8vw, 85px);
+    font-weight: 800;
+    letter-spacing: 3px;
+}
+
+h1 span {
+    color: #ed2438;
+}
+
+.hero p {
+    color: #aaa;
+    margin: 20px auto;
+    max-width: 550px;
+    line-height: 2;
+}
+
+.buttons {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 30px;
+}
+
+.primary, .secondary {
+    padding: 13px 27px;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.primary {
+    background: #ed2438;
+    color: white;
+    border: none;
+}
+
+.primary:hover {
+    background: #ff4053;
+    transform: translateY(-2px);
+}
+
+.secondary {
+    background: #171717;
+    color: white;
+    border: 1px solid #333;
+}
+
+section {
+    padding: 65px 7%;
+}
+
+.section-title {
+    text-align: center;
+    font-size: 30px;
+    margin-bottom: 35px;
+}
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 18px;
+}
+
+.card {
+    background: #111;
+    border: 1px solid #252525;
+    border-radius: 15px;
+    padding: 27px;
+    transition: .3s;
+}
+
+.card:hover {
+    border-color: #ed2438;
+    transform: translateY(-5px);
+}
+
+.icon {
+    font-size: 30px;
+    margin-bottom: 12px;
+}
+
+.card h3 {
+    margin-bottom: 10px;
+}
+
+.card p {
+    color: #999;
+    font-size: 14px;
+    line-height: 1.9;
+}
+
+footer {
+    border-top: 1px solid #222;
+    text-align: center;
+    padding: 25px;
+    color: #777;
+    font-size: 13px;
+}
+
+footer span {
+    color: #ed2438;
 }
 </style>
 </head>
 
 <body>
+
 <header>
-  <div class="logo">NOVIX</div>
+    <div class="logo">NOVI<span>X</span></div>
+    <button class="lang" onclick="changeLanguage()" id="langBtn">
+        English
+    </button>
 </header>
 
 <main>
-  <h1>WELCOME TO <span>NOVIX</span></h1>
-  <p>Your Discord management platform.</p>
-  <button>Explore Dashboard</button>
+    <div class="hero">
+        <div class="badge" data-ar="منصة إدارة بوتات ديسكورد" data-en="Discord Bot Management Platform">
+            منصة إدارة بوتات ديسكورد
+        </div>
+
+        <h1>NOVI<span>X</span></h1>
+
+        <p data-ar="تحكم بسيرفرك بسهولة. أدوات ذكية، إدارة احترافية، وتجربة مختلفة تماماً." data-en="Control your server with ease. Smart tools, professional management, and a completely different experience.">
+            تحكم بسيرفرك بسهولة. أدوات ذكية، إدارة احترافية، وتجربة مختلفة تماماً.
+        </p>
+
+        <div class="buttons">
+            <button class="primary" data-ar="اكتشف NOVIX" data-en="Explore NOVIX">
+                اكتشف NOVIX
+            </button>
+            <button class="secondary" data-ar="تعرف علينا" data-en="About Us">
+                تعرف علينا
+            </button>
+        </div>
+    </div>
+
+    <section>
+        <h2 class="section-title" data-ar="مميزات NOVIX" data-en="NOVIX Features">
+            مميزات NOVIX
+        </h2>
+
+        <div class="cards">
+
+            <div class="card">
+                <div class="icon">🛡️</div>
+                <h3 data-ar="الحماية" data-en="Protection">الحماية</h3>
+                <p data-ar="أدوات تساعدك على حماية وإدارة مجتمعك." data-en="Tools to help protect and manage your community.">
+                    أدوات تساعدك على حماية وإدارة مجتمعك.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="icon">🎫</div>
+                <h3 data-ar="نظام التذاكر" data-en="Ticket System">نظام التذاكر</h3>
+                <p data-ar="نظم طلبات الأعضاء وتواصل معهم بسهولة." data-en="Organize member requests and communicate easily.">
+                    نظم طلبات الأعضاء وتواصل معهم بسهولة.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="icon">👋</div>
+                <h3 data-ar="الترحيب" data-en="Welcome System">الترحيب</h3>
+                <p data-ar="رسائل ترحيب ومغادرة قابلة للتخصيص." data-en="Customizable welcome and goodbye messages.">
+                    رسائل ترحيب ومغادرة قابلة للتخصيص.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="icon">⚙️</div>
+                <h3 data-ar="إدارة السيرفر" data-en="Server Management">إدارة السيرفر</h3>
+                <p data-ar="إعدادات وأدوات تساعدك في تنظيم سيرفرك." data-en="Settings and tools to help organize your server.">
+                    إعدادات وأدوات تساعدك في تنظيم سيرفرك.
+                </p>
+            </div>
+
+        </div>
+    </section>
 </main>
+
+<footer>
+    NOVIX © 2026 — <span data-ar="جميع الحقوق محفوظة" data-en="All Rights Reserved">جميع الحقوق محفوظة</span>
+</footer>
+
+<script>
+let language = localStorage.getItem("novix-language") || "ar";
+
+function updateLanguage() {
+    document.documentElement.lang = language;
+    document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+
+    document.querySelectorAll("[data-ar]").forEach(element => {
+        element.textContent = element.dataset[language];
+    });
+
+    document.getElementById("langBtn").textContent =
+        language === "ar" ? "English" : "العربية";
+}
+
+function changeLanguage() {
+    language = language === "ar" ? "en" : "ar";
+    localStorage.setItem("novix-language", language);
+    updateLanguage();
+}
+
+updateLanguage();
+</script>
+
 </body>
-</html>
+      </html>
