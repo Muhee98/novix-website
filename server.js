@@ -37,6 +37,16 @@ passport.use(new DiscordStrategy({
   });
 }));
 
+function escapeText(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c]));
+}
+
 app.get("/auth/discord",
   passport.authenticate("discord")
 );
@@ -91,7 +101,7 @@ app.get("/dashboard", (req, res) => {
     : "https://cdn.discordapp.com/embed/avatars/0.png";
 
   const servers = user.guilds.map(g => `
-    <button class="server" onclick="selectServer('${g.id}','${escapeText(g.name)}')">
+    <button class="server" onclick="selectServer('${escapeText(g.id)}','${escapeText(g.name)}')">
       <span>▣</span> ${escapeText(g.name)}
     </button>
   `).join("");
@@ -128,8 +138,8 @@ app.get("/dashboard", (req, res) => {
   .section{display:none}
   .section.active{display:block}
   .empty{padding:20px;background:#151515;border-radius:12px;color:#aaa}
+  a{color:white;text-decoration:none}
   .logout{color:#ff5555;text-decoration:none}
-  .section-title{margin-top:0}
   @media(max-width:700px){
     .layout{display:block}
     aside{width:100%;border-right:0;border-bottom:1px solid #292929}
@@ -221,42 +231,3 @@ app.get("/dashboard", (req, res) => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     document.querySelectorAll("[data-en]").forEach(el => {
-      el.textContent = el.dataset[lang];
-    });
-    document.querySelectorAll(".nav").forEach(el => {
-      el.style.textAlign = lang === "ar" ? "right" : "left";
-    });
-  }
-
-  function toggleLang(){
-    lang = lang === "en" ? "ar" : "en";
-    localStorage.setItem("novix-language",lang);
-    translate();
-  }
-
-  function show(id,button){
-    document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));
-    document.querySelectorAll(".nav").forEach(n=>n.classList.remove("active"));
-    document.getElementById(id).classList.add("active");
-    button.classList.add("active");
-  }
-
-  function selectServer(id,name){
-    document.getElementById("selected").textContent =
-      (lang === "ar" ? "السيرفر المختار: " : "Selected server: ") + name;
-  }
-
-  function escapeText(s){
-    return String(s).replace(/[&<>"']/g, c => ({
-      "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-    }[c]));
-  }
-
-  translate();
-  </script>
-  </body>
-  </html>
-  `);
-});
-
-app.listen(process.env.PORT || 3000);
