@@ -30,6 +30,8 @@ const session = require("express-session");
 const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "").replace(/\/$/, "");
 const DB_FILE = path.join(__dirname, "database.json");
+const app = express();
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
