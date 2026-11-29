@@ -650,17 +650,14 @@ async function handleReactionButton(interaction) {
   });
 }
 
-// =============================
-// INTERACTIONS
-// =============================
+// ================= INTERACTIONS =================
 
 client.on("interactionCreate", async interaction => {
   try {
-
-    // Select menus
+    // Select Menus
     if (interaction.isStringSelectMenu()) {
       if (interaction.customId.startsWith("rrselect_")) {
-        return handleReactionSelect(interaction);
+        return await handleReactionSelect(interaction);
       }
     }
 
@@ -668,16 +665,17 @@ client.on("interactionCreate", async interaction => {
     if (interaction.isButton()) {
 
       if (interaction.customId.startsWith("novix_open_")) {
-        return createTicket(
+        return await createTicket(
           interaction,
           interaction.customId.replace("novix_open_", "")
         );
       }
 
       if (interaction.customId.startsWith("rr_")) {
-        return handleReactionButton(interaction);
+        return await handleReactionButton(interaction);
       }
 
+      // Claim Ticket
       if (interaction.customId === "novix_ticket_claim") {
         const c = cfg(interaction.guildId);
         const ticket = c.tickets[interaction.channelId];
@@ -689,7 +687,9 @@ client.on("interactionCreate", async interaction => {
           });
         }
 
-        if (!interaction.member.permissions.has(PermissionFlagsBits.ManageChannels)) {
+        if (!interaction.member.permissions.has(
+          PermissionFlagsBits.ManageChannels
+        )) {
           return interaction.reply({
             content: "هذه الخاصية لفريق الدعم فقط.",
             ephemeral: true
@@ -711,6 +711,7 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
+      // Close Ticket
       if (interaction.customId === "novix_ticket_close") {
         const c = cfg(interaction.guildId);
         const ticket = c.tickets[interaction.channelId];
@@ -760,60 +761,149 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
+      // Reopen Ticket
       if (interaction.customId === "novix_ticket_reopen") {
         const c = cfg(interaction.guildId);
         const ticket = c.tickets[interaction.channelId];
 
-        if (
-          !ticket ||
-          !interaction.member.permissions.has(PermissionFlagsBits.ManageChannels)
-        ) {
+        if (!ticket ||
+          !interaction.member.permissions.has(
+            PermissionFlagsBits.ManageChannels
+          )) {
           return interaction.reply({
             content: "هذه الخاصية لفريق الدعم فقط.",
-              ephemeral: true
-    });
-  }
+            ephemeral: true
+          });
+        }
 
-  if (commandName === "ticket-add") {
-    const user = interaction.options.getUser("user");
+        ticket.open = true;
+        saveDB();
 
-    await interaction.channel.permissionOverwrites.edit(user.id, {
-      ViewChannel: true,
-      SendMessages: true,
-      ReadMessageHistory: true
-    });
+        await interaction.channel.permissionOverwrites.edit(
+          ticket.owner,
+          { SendMessages: true }
+        );
 
-    return interaction.reply({
-      content: `تمت إضافة ${user} إلى التكت.`,
-      ephemeral: true
-    });
-  }
+        return interaction.reply({
+          content: "تمت إعادة فتح التكت."
+        });
+      }
 
-  if (commandName === "ticket-remove") {
-    const user = interaction.options.getUser("user");
+      // Delete Ticket
+      if (interaction.customId === "novix_ticket_delete") {
+        const c = cfg(interaction.guildId);
+        const ticket = c.tickets[interaction.channelId];
 
-    await interaction.channel.permissionOverwrites.delete(user.id);
+        if (!ticket ||
+          !interaction.member.permissions.has(
+            PermissionFlagsBits.ManageChannels
+          )) {
+          return interaction.reply({
+            content: "هذه الخاصية لفريق الدعم فقط.",
+            ephemeral: true
+          });
+        }
 
-    return interaction.reply({
-      content: `تمت إزالة ${user} من التكت.`,
-      ephemeral: true
-    });
-  }
+        await interaction.reply({
+          content: "جاري حفظ سجل التكت وحذفه...",
+          ephemeral: true
+        });
 
-  if (commandName === "ticket-rename") {
-    const name = interaction.options.getString("name")
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .slice(0, 90);
+        await sendTranscript(interaction.channel, c);
 
-    await interaction.channel.setName(
-      name || `ticket-${interaction.user.id.slice(-4)}`
-    );
+        delete c.tickets[interaction.channelId];
+        saveDB();
 
-    return interaction.reply({
-      content: "تم تغيير اسم التكت.",
-      ephemeral: true
-    });
+        return interaction.channel.delete();
+      }
+    }
+
+    // Slash Commands
+    if (!interaction.isChatInputCommand()) return;
+
+    const commandName = interaction.commandName;
+
+    // Ticket Add
+    if (commandName === "ticket-add") {
+      if (!interaction.member.permissions.has(
+        PermissionFlagsBits.ManageChannels
+      )) {
+        return interaction.reply({
+          content: "هذه الخاصية لفريق الدعم فقط.",
+          ephemeral: true
+        });
+      }
+
+      const user = interaction.options.getUser("user");
+
+      await interaction.channel.permissionOverwrites.edit(user.id, {
+        ViewChannel: true,
+        SendMessages: true,
+        ReadMessageHistory: true
+      });
+
+      return interaction.reply({
+        content: `تمت إضافة ${user} إلى التكت.`,
+        ephemeral: true
+      });
+    }
+
+    // Ticket Remove
+    if (commandName === "ticket-remove") {
+      if (!interaction.member.permissions.has(
+        PermissionFlagsBits.ManageChannels
+      )) {
+        return interaction.reply({
+          content: "هذه الخاصية لفريق الدعم فقط.",
+          ephemeral: true
+        });
+      }
+
+      const user = interaction.options.getUser("user");
+
+      await interaction.channel.permissionOverwrites.delete(user.id);
+
+      return interaction.reply({
+        content: `تمت إزالة ${user} من التكت.`,
+        ephemeral: true
+      });
+    }
+
+    // Ticket Rename
+    if (commandName === "ticket-rename") {
+      if (!interaction.member.permissions.has(
+        PermissionFlagsBits.ManageChannels
+      )) {
+        return interaction.reply({
+          content: "هذه الخاصية لفريق الدعم فقط.",
+          ephemeral: true
+        });
+      }
+
+      const name = interaction.options.getString("name")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, "-")
+        .slice(0, 90);
+
+      await interaction.channel.setName(
+        name || `ticket-${interaction.user.id.slice(-4)}`
+      );
+
+      return interaction.reply({
+        content: "تم تغيير اسم التكت.",
+        ephemeral: true
+      });
+    }
+
+  } catch (error) {
+    console.error("NOVIX Interaction Error:", error);
+
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: "حدث خطأ أثناء تنفيذ الأمر.",
+        ephemeral: true
+      }).catch(() => {});
+    }
   }
 });
 
