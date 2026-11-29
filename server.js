@@ -1002,7 +1002,7 @@ app.get("/auth/discord/callback", async (req, res) => {
 // =================================
 
 function escapeHTML(value) {
-  return String(value || "").replace(/[&<>"']/g, char => ({
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
@@ -1010,6 +1010,8 @@ function escapeHTML(value) {
     "'": "&#39;"
   })[char]);
 }
+
+function fillMessage(text, member, count) {
 
 function requireLogin(req, res, next) {
   if (!req.session.user) {
@@ -1160,7 +1162,7 @@ app.get("/dashboard/:guildId", requireLogin, (req, res) => {
     ["autoRole", "رتبة تلقائية"],
     ["supportRole", "رتبة الدعم"],
     ["ticketCategory", "تصنيف التذاكر"],
-    ["ticketLogs", "سجل التذاكر"],
+    ["ticketLog", "سجل التذاكر"],
     ["suggestionChannel", "قناة الاقتراحات"],
     ["logsChannel", "قناة السجلات"]
   ];
@@ -1245,7 +1247,7 @@ app.post("/dashboard/:guildId", requireLogin, (req, res) => {
     return res.status(403).send("غير مصرح.");
   }
 
-  const settings = getSettings(guildId);
+  const settings = cfg(guildId);
 
   const allowedFields = [
     "welcomeChannel",
