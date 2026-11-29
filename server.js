@@ -21,13 +21,8 @@ app.use(session({
 app.use(passport.initialize());
 app.use(passport.session());
 
-passport.serializeUser((user, done) => {
-  done(null, user);
-});
-
-passport.deserializeUser((user, done) => {
-  done(null, user);
-});
+passport.serializeUser((user, done) => done(null, user));
+passport.deserializeUser((user, done) => done(null, user));
 
 passport.use(new DiscordStrategy({
   clientID: process.env.DISCORD_CLIENT_ID,
@@ -37,6 +32,25 @@ passport.use(new DiscordStrategy({
 }, (accessToken, refreshToken, profile, done) => {
   done(null, profile);
 }));
+
+function escapeHTML(text) {
+  return String(text).replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c]));
+}
+
+function languagePicker() {
+  return `
+  <select id="language" onchange="setLang(this.value)">
+    <option value="en">English</option>
+    <option value="ar">العربية</option>
+  </select>`;
+}
+
 function page(title, content) {
   return `<!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -44,133 +58,277 @@ function page(title, content) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} | NOVIX</title>
+
 <style>
-body{margin:0;background:#09090d;color:white;font-family:Arial}
-header{padding:20px 6%;display:flex;justify-content:space-between;border-bottom:1px solid #333}
-.logo{font-size:27px;color:#ff334f;font-weight:bold}
-main{max-width:900px;margin:50px auto;padding:20px}
-.card{background:#17151c;padding:30px;border-radius:15px;margin-bottom:20px}
-h1{font-size:38px}
+*{box-sizing:border-box}
+body{
+ margin:0;
+ background:#09090d;
+ color:white;
+ font-family:Arial,sans-serif
+}
+header{
+ padding:20px 6%;
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ border-bottom:1px solid #333
+}
+.logo{
+ font-size:28px;
+ color:#ff334f;
+ font-weight:900;
+ letter-spacing:2px
+}
+main{
+ max-width:1000px;
+ margin:60px auto;
+ padding:20px
+}
+.card{
+ background:#17151c;
+ border:1px solid #30252c;
+ padding:30px;
+ border-radius:16px;
+ margin-bottom:20px
+}
+h1{font-size:40px}
 p{color:#bbb;line-height:1.7}
-button,.btn{background:#ed2948;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none;cursor:pointer}
-select{padding:10px;background:#222;color:white;border-radius:8px}
+button,.btn{
+ background:#ed2948;
+ color:white;
+ border:0;
+ padding:13px 20px;
+ border-radius:9px;
+ text-decoration:none;
+ display:inline-block;
+ margin:5px;
+ cursor:pointer;
+ font-weight:bold
+}
+.secondary{background:#29252e}
+select{
+ padding:10px;
+ background:#222;
+ color:white;
+ border-radius:8px
+}
+.grid{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+ gap:15px
+}
+.item{
+ background:#211d26;
+ padding:20px;
+ border-radius:12px
+}
+.small{color:#999;font-size:13px}
+@media(max-width:600px){
+ h1{font-size:30px}
+ main{margin:25px auto}
+}
 </style>
 </head>
+
 <body>
 ${content}
+
 <script>
 let lang=localStorage.getItem("novix-language")||"en";
-function setLang(v){
-lang=v;
-localStorage.setItem("novix-language",v);
-translate();
+
+function setLang(value){
+ lang=value;
+ localStorage.setItem("novix-language",value);
+ translate();
 }
+
 function translate(){
-document.documentElement.lang=lang;
-document.documentElement.dir=lang==="ar"?"rtl":"ltr";
-document.querySelectorAll("[data-en]").forEach(el=>{
-el.textContent=lang==="ar"?el.dataset.ar:el.dataset.en;
-});
+ document.documentElement.lang=lang;
+ document.documentElement.dir=lang==="ar"?"rtl":"ltr";
+
+ document.querySelectorAll("[data-en]").forEach(el=>{
+  el.textContent=lang==="ar"
+   ?el.dataset.ar
+   :el.dataset.en;
+ });
+
+ const picker=document.getElementById("language");
+ if(picker) picker.value=lang;
 }
-document.addEventListener("DOMContentLoaded",()=>{
-translate();
-const s=document.getElementById("language");
-if(s)s.value=lang;
-});
+
+document.addEventListener("DOMContentLoaded",translate);
 </script>
+
 </body>
 </html>`;
 }
 
-function languagePicker(){
-return '<select id="language" onchange="setLang(this.value)"><option value="en">English</option><option value="ar">العربية</option></select>';
-}
+app.get("/", (req,res) => {
 
-app.get("/",(req,res)=>{
-if(req.isAuthenticated())return res.redirect("/dashboard");
+ if(req.isAuthenticated()){
+  return res.redirect("/dashboard");
+ }
 
-res.send(page("Home",`
+ const inviteUrl =
+ `https://discord.com/oauth2/authorize?client_id=${process.env.DISCORD_CLIENT_ID}&scope=bot%20applications.commands&permissions=84992`;
+
+ res.send(page("Home",`
+
 <header>
-<div class="logo">NOVIX</div>
-${languagePicker()}
+ <div class="logo">NOVIX</div>
+ ${languagePicker()}
 </header>
+
 <main>
-<div class="card">
-<h1 data-en="Welcome to NOVIX" data-ar="أهلاً بك في NOVIX">Welcome to NOVIX</h1>
-<p data-en="Your Discord server control panel." data-ar="لوحة التحكم الخاصة بسيرفرات Discord.">Your Discord server control panel.</p>
-<a class="btn" href="/auth/discord" data-en="Login with Discord" data-ar="تسجيل الدخول عبر Discord">Login with Discord</a>
-</div>
+ <div class="card">
+
+  <div class="small">DISCORD BOT DASHBOARD</div>
+
+  <h1
+   data-en="Welcome to NOVIX"
+   data-ar="أهلاً بك في NOVIX">
+   Welcome to NOVIX
+  </h1>
+
+  <p
+   data-en="Your Discord server, under your control."
+   data-ar="سيرفر Discord الخاص بك، تحت تحكمك.">
+   Your Discord server, under your control.
+  </p>
+
+  <a class="btn"
+   href="${inviteUrl}"
+   data-en="Add NOVIX to Your Server"
+   data-ar="أضف NOVIX إلى سيرفرك">
+   Add NOVIX to Your Server
+  </a>
+
+  <a class="btn secondary"
+   href="/auth/discord"
+   data-en="Login with Discord"
+   data-ar="تسجيل الدخول عبر Discord">
+   Login with Discord
+  </a>
+
+ </div>
 </main>
+
 `));
 });
-app.get("/auth/discord",passport.authenticate("discord"));
+
+app.get("/auth/discord",
+ passport.authenticate("discord"));
 
 app.get("/auth/discord/callback",
-passport.authenticate("discord",{failureRedirect:"/"}),
-(req,res)=>res.redirect("/dashboard")
-);
+ passport.authenticate("discord",{
+  failureRedirect:"/"
+ }),
+ (req,res)=>{
+  res.redirect("/dashboard");
+ });
 
 app.get("/dashboard",(req,res)=>{
-if(!req.isAuthenticated())return res.redirect("/");
 
-const guilds=req.user.guilds||[];
+ if(!req.isAuthenticated()){
+  return res.redirect("/");
+ }
 
-const servers=guilds.map(g=>`
-<div class="card">
-<h3>${escapeHTML(g.name)}</h3>
-<p>Server ID: ${escapeHTML(g.id)}</p>
-</div>
-`).join("");
+ const guilds=req.user.guilds||[];
 
-res.send(page("Dashboard",`
+ const servers=guilds.map(g=>`
+ <div class="item">
+  <h3>${escapeHTML(g.name)}</h3>
+  <p class="small">Server ID: ${escapeHTML(g.id)}</p>
+ </div>
+ `).join("");
+
+ res.send(page("Dashboard",`
+
 <header>
-<div class="logo">NOVIX</div>
-${languagePicker()}
-<a class="btn" href="/logout">Logout</a>
+ <div class="logo">NOVIX</div>
+ <div>
+  ${languagePicker()}
+  <a class="btn secondary" href="/logout"
+   data-en="Logout"
+   data-ar="تسجيل الخروج">Logout</a>
+ </div>
 </header>
+
 <main>
-<div class="card">
-<h1 data-en="Dashboard" data-ar="لوحة التحكم">Dashboard</h1>
-<p>${escapeHTML(req.user.username)}</p>
-</div>
 
-<div class="card">
-<h2 data-en="Your servers" data-ar="سيرفراتك">Your servers</h2>
-${servers||"No servers found"}
-</div>
+ <div class="card">
+  <h1 data-en="Dashboard"
+      data-ar="لوحة التحكم">Dashboard</h1>
 
-<div class="card">
-<h2>NOVIX TOOLS</h2>
-<p>🎟 Tickets</p>
-<p>👋 Welcome</p>
-<p>🛡 Protection</p>
-<p>💬 Auto Messages</p>
-<p>⚙ Settings</p>
-</div>
+  <p>${escapeHTML(req.user.username)}</p>
+ </div>
+
+ <div class="card">
+  <h2 data-en="Your Servers"
+      data-ar="سيرفراتك">Your Servers</h2>
+
+  <div class="grid">
+   ${servers || "<p>No servers found.</p>"}
+  </div>
+ </div>
+
+ <div class="card">
+  <h2>NOVIX TOOLS</h2>
+
+  <div class="grid">
+
+   <div class="item">
+    <h3>🎟 Tickets</h3>
+    <p>Coming soon</p>
+   </div>
+
+   <div class="item">
+    <h3>👋 Welcome</h3>
+    <p>Coming soon</p>
+   </div>
+
+   <div class="item">
+    <h3>🛡 Protection</h3>
+    <p>Coming soon</p>
+   </div>
+
+   <div class="item">
+    <h3>💬 Auto Messages</h3>
+    <p>Coming soon</p>
+   </div>
+
+   <div class="item">
+    <h3>📨 Embeds</h3>
+    <p>Coming soon</p>
+   </div>
+
+   <div class="item">
+    <h3>⚙ Settings</h3>
+    <p>Coming soon</p>
+   </div>
+
+  </div>
+ </div>
+
 </main>
-`));
+ `));
 });
-
-function escapeHTML(text){
-return String(text).replace(/[&<>"']/g,c=>({
-"&":"&amp;",
-"<":"&lt;",
-">":"&gt;",
-'"':"&quot;",
-"'":"&#39;"
-}[c]));
-}
 
 app.get("/logout",(req,res)=>{
-req.logout(()=>{
-req.session.destroy(()=>res.redirect("/"));
-});
+ req.logout(err=>{
+  if(err) return res.status(500).send("Logout error");
+
+  req.session.destroy(()=>{
+   res.redirect("/");
+  });
+ });
 });
 
 app.get("/health",(req,res)=>{
-res.send("NOVIX is running!");
+ res.send("NOVIX is running!");
 });
 
 app.listen(process.env.PORT||3000,()=>{
-console.log("NOVIX is running!");
+ console.log("NOVIX is running!");
 });
