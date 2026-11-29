@@ -2,19 +2,32 @@ const express = require("express");
 const session = require("express-session");
 const passport = require("passport");
 const DiscordStrategy = require("passport-discord").Strategy;
+const {
+  Client,
+  GatewayIntentBits,
+  ChannelType,
+  PermissionFlagsBits,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Events
+} = require("discord.js");
+
+const fs = require("fs");
+const path = require("path");
 
 const app = express();
 
-app.set("trust proxy", 1);
+app.use(express.urlencoded({ extended: true }));
+app.use(express.json());
 
 app.use(session({
-  secret: process.env.SESSION_SECRET,
+  secret: process.env.SESSION_SECRET || "novix-session-secret",
   resave: false,
   saveUninitialized: false,
   cookie: {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: "auto"
+    secure: "auto",
+    maxAge: 7 * 24 * 60 * 60 * 1000
   }
 }));
 
@@ -33,302 +46,557 @@ passport.use(new DiscordStrategy({
   done(null, profile);
 }));
 
-function escapeHTML(text) {
-  return String(text).replace(/[&<>"']/g, c => ({
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers
+  ]
+});
+
+const dataFile = path.join(__dirname, "novix-data.json");
+
+let database = {};
+
+try {
+  if (fs.existsSync(dataFile)) {
+    database = JSON.parse(fs.readFileSync(dataFile, "utf8"));
+  }
+} catch (error) {
+  console.log("Database error:", error);
+}
+
+function saveDatabase() {
+  fs.writeFileSync(dataFile, JSON.stringify(database, null, 2));
+}
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
     "'": "&#39;"
-  }[c]));
-}
-
-function languagePicker() {
-  return `
-  <select id="language" onchange="setLang(this.value)">
-    <option value="en">English</option>
-    <option value="ar">العربية</option>
-  </select>`;
+  }[char]));
 }
 
 function page(title, content) {
-  return `<!DOCTYPE html>
-<html lang="en" dir="ltr">
+  return `
+<!DOCTYPE html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} | NOVIX</title>
 
 <style>
-*{box-sizing:border-box}
-body{
- margin:0;
- background:#09090d;
- color:white;
- font-family:Arial,sans-serif
+* {
+  box-sizing: border-box;
 }
-header{
- padding:20px 6%;
- display:flex;
- justify-content:space-between;
- align-items:center;
- border-bottom:1px solid #333
+
+body {
+  margin: 0;
+  background: #090909;
+  color: white;
+  font-family: Arial, sans-serif;
 }
-.logo{
- font-size:28px;
- color:#ff334f;
- font-weight:900;
- letter-spacing:2px
+
+header {
+  background: #111;
+  padding: 20px;
+  border-bottom: 1px solid #292929;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
-main{
- max-width:1000px;
- margin:60px auto;
- padding:20px
+
+.logo {
+  color: #ff3030;
+  font-size: 27px;
+  font-weight: bold;
+  letter-spacing: 3px;
 }
-.card{
- background:#17151c;
- border:1px solid #30252c;
- padding:30px;
- border-radius:16px;
- margin-bottom:20px
+
+main {
+  max-width: 1050px;
+  margin: auto;
+  padding: 25px;
 }
-h1{font-size:40px}
-p{color:#bbb;line-height:1.7}
-button,.btn{
- background:#ed2948;
- color:white;
- border:0;
- padding:13px 20px;
- border-radius:9px;
- text-decoration:none;
- display:inline-block;
- margin:5px;
- cursor:pointer;
- font-weight:bold
+
+h1 {
+  font-size: 30px;
 }
-.secondary{background:#29252e}
-select{
- padding:10px;
- background:#222;
- color:white;
- border-radius:8px
+
+h2 {
+  color: #ff4444;
 }
-.grid{
- display:grid;
- grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
- gap:15px
+
+.card {
+  background: #151515;
+  border: 1px solid #292929;
+  border-radius: 13px;
+  padding: 20px;
+  margin: 15px 0;
 }
-.item{
- background:#211d26;
- padding:20px;
- border-radius:12px
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(220px,1fr));
+  gap: 15px;
 }
-.small{color:#999;font-size:13px}
-@media(max-width:600px){
- h1{font-size:30px}
- main{margin:25px auto}
+
+button, .btn {
+  background: #d92323;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 12px 18px;
+  text-decoration: none;
+  display: inline-block;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+button:hover, .btn:hover {
+  background: #ff3838;
+}
+
+input, select {
+  width: 100%;
+  padding: 13px;
+  background: #090909;
+  color: white;
+  border: 1px solid #333;
+  border-radius: 7px;
+  margin: 10px 0;
+}
+
+a {
+  color: white;
+}
+
+.muted {
+  color: #aaa;
+}
+
+footer {
+  text-align: center;
+  color: #777;
+  padding: 30px;
 }
 </style>
 </head>
 
 <body>
+
+<header>
+  <div class="logo">NOVIX</div>
+
+  <select onchange="setLanguage(this.value)" style="width:auto">
+    <option value="en">English</option>
+    <option value="ar">العربية</option>
+  </select>
+</header>
+
 ${content}
 
+<footer>NOVIX © 2026 | Discord Management</footer>
+
 <script>
-let lang=localStorage.getItem("novix-language")||"en";
+function setLanguage(lang) {
+  localStorage.setItem("novix-language", lang);
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
 
-function setLang(value){
- lang=value;
- localStorage.setItem("novix-language",value);
- translate();
+  document.querySelectorAll("[data-en]").forEach(element => {
+    element.textContent =
+      lang === "ar" ? element.dataset.ar : element.dataset.en;
+  });
 }
 
-function translate(){
- document.documentElement.lang=lang;
- document.documentElement.dir=lang==="ar"?"rtl":"ltr";
-
- document.querySelectorAll("[data-en]").forEach(el=>{
-  el.textContent=lang==="ar"
-   ?el.dataset.ar
-   :el.dataset.en;
- });
-
- const picker=document.getElementById("language");
- if(picker) picker.value=lang;
-}
-
-document.addEventListener("DOMContentLoaded",translate);
+const savedLanguage = localStorage.getItem("novix-language") || "en";
+document.querySelector("select").value = savedLanguage;
+setLanguage(savedLanguage);
 </script>
 
 </body>
 </html>`;
 }
 
-app.get("/", (req,res) => {
+function requireLogin(req, res, next) {
+  if (!req.isAuthenticated()) {
+    return res.redirect("/");
+  }
+  next();
+}
 
- if(req.isAuthenticated()){
-  return res.redirect("/dashboard");
- }
+function getGuild(req, res, next) {
+  const guild = req.user.guilds.find(g => g.id === req.params.id);
 
- const inviteUrl =
- `https://discord.com/oauth2/authorize?client_id=${process.env.DISCORD_CLIENT_ID}&scope=bot%20applications.commands&permissions=84992`;
+  if (!guild) {
+    return res.status(403).send("You do not have access to this server.");
+  }
 
- res.send(page("Home",`
+  if ((BigInt(guild.permissions) & 0x20n) === 0n) {
+    return res.status(403).send("Administrator permission required.");
+  }
 
-<header>
- <div class="logo">NOVIX</div>
- ${languagePicker()}
-</header>
+  if (!client.guilds.cache.has(guild.id)) {
+    return res.send(page("NOVIX", `
+      <main>
+        <div class="card">
+          <h1>Bot not found</h1>
+          <p>Add NOVIX to this Discord server first.</p>
+          <a class="btn" href="/">Home</a>
+        </div>
+      </main>
+    `));
+  }
 
-<main>
- <div class="card">
+  req.selectedGuild = client.guilds.cache.get(guild.id);
+  next();
+}
 
-  <div class="small">DISCORD BOT DASHBOARD</div>
+// HOME
 
-  <h1
-   data-en="Welcome to NOVIX"
-   data-ar="أهلاً بك في NOVIX">
-   Welcome to NOVIX
-  </h1>
+app.get("/", (req, res) => {
+  if (req.isAuthenticated()) {
+    return res.redirect("/dashboard");
+  }
 
-  <p
-   data-en="Your Discord server, under your control."
-   data-ar="سيرفر Discord الخاص بك، تحت تحكمك.">
-   Your Discord server, under your control.
-  </p>
+  const invite =
+    `https://discord.com/oauth2/authorize?client_id=${process.env.DISCORD_CLIENT_ID}&scope=bot%20applications.commands&permissions=84992`;
 
-  <a class="btn"
-   href="${inviteUrl}"
-   data-en="Add NOVIX to Your Server"
-   data-ar="أضف NOVIX إلى سيرفرك">
-   Add NOVIX to Your Server
-  </a>
+  res.send(page("Home", `
+    <main>
+      <div class="card" style="text-align:center;padding:45px 20px">
+        <div class="logo" style="font-size:55px">NOVIX</div>
 
-  <a class="btn secondary"
-   href="/auth/discord"
-   data-en="Login with Discord"
-   data-ar="تسجيل الدخول عبر Discord">
-   Login with Discord
-  </a>
+        <h1 data-en="Your Discord, Your Control"
+            data-ar="تحكم كامل بسيرفرك">
+          Your Discord, Your Control
+        </h1>
 
- </div>
-</main>
+        <p class="muted"
+           data-en="The next generation Discord dashboard."
+           data-ar="لوحة تحكم متطورة لسيرفر الديسكورد.">
+          The next generation Discord dashboard.
+        </p>
 
-`));
+        <br>
+
+        <a class="btn" href="${invite}"
+           data-en="Add NOVIX to Your Server"
+           data-ar="أضف NOVIX إلى سيرفرك">
+          Add NOVIX to Your Server
+        </a>
+
+        <a class="btn" href="/auth/discord"
+           data-en="Login with Discord"
+           data-ar="تسجيل الدخول عبر Discord">
+          Login with Discord
+        </a>
+      </div>
+    </main>
+  `));
 });
+
+// LOGIN
 
 app.get("/auth/discord",
- passport.authenticate("discord"));
+  passport.authenticate("discord")
+);
 
 app.get("/auth/discord/callback",
- passport.authenticate("discord",{
-  failureRedirect:"/"
- }),
- (req,res)=>{
-  res.redirect("/dashboard");
- });
+  passport.authenticate("discord", {
+    failureRedirect: "/"
+  }),
+  (req, res) => res.redirect("/dashboard")
+);
 
-app.get("/dashboard",(req,res)=>{
+// DASHBOARD
 
- if(!req.isAuthenticated()){
-  return res.redirect("/");
- }
+app.get("/dashboard", requireLogin, (req, res) => {
+  const guilds = req.user.guilds.filter(g =>
+    (BigInt(g.permissions) & 0x20n) !== 0n
+  );
 
- const guilds=req.user.guilds||[];
+  const cards = guilds.map(g => `
+    <div class="card">
+      <h2>${escapeHTML(g.name)}</h2>
+      <p class="muted">Discord Server</p>
+      <a class="btn" href="/dashboard/${g.id}">
+        Manage Server
+      </a>
+    </div>
+  `).join("");
 
- const servers=guilds.map(g=>`
- <div class="item">
-  <h3>${escapeHTML(g.name)}</h3>
-  <p class="small">Server ID: ${escapeHTML(g.id)}</p>
- </div>
- `).join("");
+  res.send(page("Dashboard", `
+    <main>
+      <div class="card">
+        <h1>Welcome, ${escapeHTML(req.user.username)}</h1>
+        <p class="muted">NOVIX Dashboard</p>
+      </div>
 
- res.send(page("Dashboard",`
+      <h2>Your Servers | سيرفراتك</h2>
 
-<header>
- <div class="logo">NOVIX</div>
- <div>
-  ${languagePicker()}
-  <a class="btn secondary" href="/logout"
-   data-en="Logout"
-   data-ar="تسجيل الخروج">Logout</a>
- </div>
-</header>
+      <div class="grid">
+        ${cards || "<p>No servers found.</p>"}
+      </div>
 
-<main>
-
- <div class="card">
-  <h1 data-en="Dashboard"
-      data-ar="لوحة التحكم">Dashboard</h1>
-
-  <p>${escapeHTML(req.user.username)}</p>
- </div>
-
- <div class="card">
-  <h2 data-en="Your Servers"
-      data-ar="سيرفراتك">Your Servers</h2>
-
-  <div class="grid">
-   ${servers || "<p>No servers found.</p>"}
-  </div>
- </div>
-
- <div class="card">
-  <h2>NOVIX TOOLS</h2>
-
-  <div class="grid">
-
-   <div class="item">
-    <h3>🎟 Tickets</h3>
-    <p>Coming soon</p>
-   </div>
-
-   <div class="item">
-    <h3>👋 Welcome</h3>
-    <p>Coming soon</p>
-   </div>
-
-   <div class="item">
-    <h3>🛡 Protection</h3>
-    <p>Coming soon</p>
-   </div>
-
-   <div class="item">
-    <h3>💬 Auto Messages</h3>
-    <p>Coming soon</p>
-   </div>
-
-   <div class="item">
-    <h3>📨 Embeds</h3>
-    <p>Coming soon</p>
-   </div>
-
-   <div class="item">
-    <h3>⚙ Settings</h3>
-    <p>Coming soon</p>
-   </div>
-
-  </div>
- </div>
-
-</main>
- `));
+      <br>
+      <a class="btn" href="/logout">Logout</a>
+    </main>
+  `));
 });
 
-app.get("/logout",(req,res)=>{
- req.logout(err=>{
-  if(err) return res.status(500).send("Logout error");
+// SERVER SETTINGS
 
-  req.session.destroy(()=>{
-   res.redirect("/");
+app.get("/dashboard/:id", requireLogin, getGuild, (req, res) => {
+  const guild = req.selectedGuild;
+  const settings = database[guild.id] || {};
+
+  res.send(page("Server Settings", `
+    <main>
+      <div class="card">
+        <h1>${escapeHTML(guild.name)}</h1>
+        <p class="muted">NOVIX Server Management</p>
+      </div>
+
+      <div class="grid">
+
+        <div class="card">
+          <h2>🎟️ Tickets</h2>
+          <p>Create a ticket panel in your server.</p>
+          <form method="POST" action="/tickets/${guild.id}">
+            <button type="submit">Create Ticket Panel</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>👋 Welcome</h2>
+          <p>Set your welcome channel.</p>
+          <form method="POST" action="/welcome/${guild.id}">
+            <input name="channel" placeholder="Welcome Channel ID" required>
+            <button type="submit">Save Welcome</button>
+          </form>
+          <p class="muted">
+            Current: ${escapeHTML(settings.welcomeChannel || "Not set")}
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>🛡️ Protection</h2>
+          <p>Protection settings will be added in the next update.</p>
+        </div>
+
+        <div class="card">
+          <h2>💬 Auto Messages</h2>
+          <p>Automatic messages settings will be added in the next update.</p>
+        </div>
+
+        <div class="card">
+          <h2>📢 Embeds</h2>
+          <p>Custom embed tools will be added in the next update.</p>
+        </div>
+
+        <div class="card">
+          <h2>⚙️ Settings</h2>
+          <p>Manage your NOVIX server settings.</p>
+        </div>
+
+      </div>
+
+      <a class="btn" href="/dashboard">Back to Servers</a>
+    </main>
+  `));
+});
+
+// CREATE TICKET PANEL
+
+app.post("/tickets/:id", requireLogin, getGuild, async (req, res) => {
+  try {
+    const guild = req.selectedGuild;
+
+    const channel = await guild.channels.create({
+      name: "tickets",
+      type: ChannelType.GuildText
+    });
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("novix_ticket")
+        .setLabel("Open Ticket")
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji("🎟️")
+    );
+
+    await channel.send({
+      content: "**NOVIX SUPPORT**\nPress the button below to open a ticket.",
+      components: [row]
+    });
+
+    res.redirect("/dashboard/" + guild.id);
+  } catch (error) {
+    console.log(error);
+    res.status(500).send("Could not create ticket panel.");
+  }
+});
+
+// SAVE WELCOME CHANNEL
+
+app.post("/welcome/:id", requireLogin, getGuild, (req, res) => {
+  const guild = req.selectedGuild;
+  const channelId = req.body.channel;
+
+  const channel = guild.channels.cache.get(channelId);
+
+  if (!channel || channel.type !== ChannelType.GuildText) {
+    return res.send("Invalid text channel ID.");
+  }
+
+  if (!database[guild.id]) database[guild.id] = {};
+
+  database[guild.id].welcomeChannel = channelId;
+
+  saveDatabase();
+
+  res.redirect("/dashboard/" + guild.id);
+});
+
+// TICKET INTERACTIONS
+
+client.on(Events.InteractionCreate, async interaction => {
+  if (!interaction.isButton()) return;
+
+  if (interaction.customId === "novix_ticket") {
+    try {
+      const existing = interaction.guild.channels.cache.find(
+        c => c.name === `ticket-${interaction.user.id}`
+      );
+
+      if (existing) {
+        return interaction.reply({
+          content: `You already have a ticket: ${existing}`,
+          ephemeral: true
+        });
+      }
+
+      const channel = await interaction.guild.channels.create({
+        name: `ticket-${interaction.user.id}`,
+        type: ChannelType.GuildText,
+        permissionOverwrites: [
+          {
+            id: interaction.guild.id,
+            deny: [PermissionFlagsBits.ViewChannel]
+          },
+          {
+            id: interaction.user.id,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ReadMessageHistory
+            ]
+          },
+          {
+            id: client.user.id,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ManageChannels
+            ]
+          }
+        ]
+      });
+
+      const closeRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("novix_close")
+          .setLabel("Close Ticket")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await channel.send({
+        content: `Welcome ${interaction.user}!\nSupport will help you soon.`,
+        components: [closeRow]
+      });
+
+      await interaction.reply({
+        content: `Your ticket is ready: ${channel}`,
+        ephemeral: true
+      });
+
+    } catch (error) {
+      console.log(error);
+
+      if (!interaction.replied) {
+        await interaction.reply({
+          content: "Could not create ticket.",
+          ephemeral: true
+        });
+      }
+    }
+  }
+
+  if (interaction.customId === "novix_close") {
+    if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels)) {
+      return interaction.reply({
+        content: "Only staff can close this ticket.",
+        ephemeral: true
+      });
+    }
+
+    await interaction.reply("Ticket will close in 3 seconds.");
+
+    setTimeout(() => {
+      interaction.channel.delete().catch(console.log);
+    }, 3000);
+  }
+});
+
+// WELCOME SYSTEM
+
+client.on(Events.GuildMemberAdd, async member => {
+  const settings = database[member.guild.id];
+
+  if (!settings || !settings.welcomeChannel) return;
+
+  const channel = member.guild.channels.cache.get(
+    settings.welcomeChannel
+  );
+
+  if (!channel) return;
+
+  channel.send({
+    content: `Welcome ${member} to **${member.guild.name}**! 🎉`
+  }).catch(console.log);
+});
+
+// BOT STATUS
+
+client.once(Events.ClientReady, () => {
+  console.log(`NOVIX online as ${client.user.tag}`);
+});
+
+if (process.env.DISCORD_BOT_TOKEN) {
+  client.login(process.env.DISCORD_BOT_TOKEN)
+    .catch(error => console.log("Bot login failed:", error));
+}
+
+// LOGOUT
+
+app.get("/logout", (req, res) => {
+  req.logout(() => {
+    req.session.destroy(() => res.redirect("/"));
   });
- });
 });
 
-app.get("/health",(req,res)=>{
- res.send("NOVIX is running!");
+// HEALTH CHECK
+
+app.get("/health", (req, res) => {
+  res.send("NOVIX is running!");
 });
 
-app.listen(process.env.PORT||3000,()=>{
- console.log("NOVIX is running!");
+app.listen(process.env.PORT || 3000, () => {
+  console.log("NOVIX Dashboard is running!");
 });
