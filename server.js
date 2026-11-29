@@ -776,22 +776,27 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      // Reopen Ticket
-      if (interaction.customId === "novix_ticket_reopen") {
-        const c = cfg(interaction.guildId);
-        const ticket = c.tickets[interaction.channelId];
+            // REOPEN TICKET
 
-        if (!ticket ||
-          !interaction.member.permissions.has(
-            PermissionFlagsBits.ManageChannels
-          )) {
+      if (id === "ticket_reopen") {
+        if (!isStaff(interaction.member)) {
           return interaction.reply({
             content: "هذه الخاصية لفريق الدعم فقط.",
             ephemeral: true
           });
         }
 
-        ticket.open = true;
+        const settings = getSettings(interaction.guild.id);
+        const ticket = settings.tickets[interaction.channel.id];
+
+        if (!ticket) {
+          return interaction.reply({
+            content: "التذكرة غير مسجلة.",
+            ephemeral: true
+          });
+        }
+
+        ticket.status = "open";
         saveDB();
 
         await interaction.channel.permissionOverwrites.edit(
@@ -799,311 +804,515 @@ client.on("interactionCreate", async interaction => {
           { SendMessages: true }
         );
 
-        return interaction.reply({
-          content: "تمت إعادة فتح التكت."
-        });
+        return interaction.reply("تم إعادة فتح التذكرة.");
       }
 
-      // Delete Ticket
-      if (interaction.customId === "novix_ticket_delete") {
-        const c = cfg(interaction.guildId);
-        const ticket = c.tickets[interaction.channelId];
+      // DELETE TICKET
 
-        if (!ticket ||
-          !interaction.member.permissions.has(
-            PermissionFlagsBits.ManageChannels
-          )) {
+      if (id === "ticket_delete") {
+        if (!isStaff(interaction.member)) {
           return interaction.reply({
             content: "هذه الخاصية لفريق الدعم فقط.",
             ephemeral: true
           });
         }
 
-        await interaction.reply({
-          content: "جاري حفظ سجل التكت وحذفه...",
-          ephemeral: true
-        });
+        const settings = getSettings(interaction.guild.id);
 
-        await sendTranscript(interaction.channel, c);
+        if (settings.ticketLogs) {
+          const logChannel = interaction.guild.channels.cache.get(
+            settings.ticketLogs
+          );
 
-        delete c.tickets[interaction.channelId];
+          if (logChannel) {
+            const messages = await interaction.channel.messages
+              .fetch({ limit: 100 })
+              .catch(() => null);
+
+            if (messages) {
+              const transcript = messages
+                .reverse()
+                .map(m =>
+                  `[${m.createdAt.toISOString()}] ${m.author.tag}: ${m.content}`
+                )
+                .join("\n");
+
+              await logChannel.send({
+                content: `سجل التذكرة ${interaction.channel.name}`,
+                files: [{
+                  attachment: Buffer.from(
+                    transcript || "لا توجد رسائل"
+                  ),
+                  name: "transcript.txt"
+                }]
+              }).catch(() => {});
+            }
+          }
+        }
+
+        delete settings.tickets[interaction.channel.id];
         saveDB();
 
-        return interaction.channel.delete();
+        await interaction.reply("سيتم حذف التذكرة.");
+
+        setTimeout(() => {
+          interaction.channel.delete().catch(() => {});
+        }, 2000);
+
+        return;
       }
-    }
 
-    // Slash Commands
-    if (!interaction.isChatInputCommand()) return;
+      // REACTION ROLES
 
-    const commandName = interaction.commandName;
+      if (id.startsWith("rr_")) {
+        const roleId = id.slice(3);
+        const role = interaction.guild.roles.cache.get(roleId);
 
-    // Ticket Add
-    if (commandName === "ticket-add") {
-      if (!interaction.member.permissions.has(
-        PermissionFlagsBits.ManageChannels
-      )) {
+        if (!role) {
+          return interaction.reply({
+            content: "الرتبة غير موجودة.",
+            ephemeral: true
+          });
+        }
+
+        const member = await interaction.guild.members.fetch(
+          interaction.user.id
+        );
+
+        if (member.roles.cache.has(roleId)) {
+          await member.roles.remove(role);
+
+          return interaction.reply({
+            content: `تمت إزالة رتبة ${role.name}.`,
+            ephemeral: true
+          });
+        }
+
+        await member.roles.add(role);
+
         return interaction.reply({
-          content: "هذه الخاصية لفريق الدعم فقط.",
+          content: `تم منحك رتبة ${role.name}.`,
           ephemeral: true
         });
       }
-
-      const user = interaction.options.getUser("user");
-
-      await interaction.channel.permissionOverwrites.edit(user.id, {
-        ViewChannel: true,
-        SendMessages: true,
-        ReadMessageHistory: true
-      });
-
-      return interaction.reply({
-        content: `تمت إضافة ${user} إلى التكت.`,
-        ephemeral: true
-      });
-    }
-
-    // Ticket Remove
-    if (commandName === "ticket-remove") {
-      if (!interaction.member.permissions.has(
-        PermissionFlagsBits.ManageChannels
-      )) {
-        return interaction.reply({
-          content: "هذه الخاصية لفريق الدعم فقط.",
-          ephemeral: true
-        });
-      }
-
-      const user = interaction.options.getUser("user");
-
-      await interaction.channel.permissionOverwrites.delete(user.id);
-
-      return interaction.reply({
-        content: `تمت إزالة ${user} من التكت.`,
-        ephemeral: true
-      });
-    }
-
-    // Ticket Rename
-    if (commandName === "ticket-rename") {
-      if (!interaction.member.permissions.has(
-        PermissionFlagsBits.ManageChannels
-      )) {
-        return interaction.reply({
-          content: "هذه الخاصية لفريق الدعم فقط.",
-          ephemeral: true
-        });
-      }
-
-      const name = interaction.options.getString("name")
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "-")
-        .slice(0, 90);
-
-      await interaction.channel.setName(
-        name || `ticket-${interaction.user.id.slice(-4)}`
-      );
-
-      return interaction.reply({
-        content: "تم تغيير اسم التكت.",
-        ephemeral: true
-      });
     }
 
   } catch (error) {
-    console.error("NOVIX Interaction Error:", error);
+    console.error("INTERACTION ERROR:", error);
 
-    if (!interaction.replied && !interaction.deferred) {
+    if (
+      interaction.isRepliable() &&
+      !interaction.replied &&
+      !interaction.deferred
+    ) {
       await interaction.reply({
-        content: "حدث خطأ أثناء تنفيذ الأمر.",
+        content: "حدث خطأ أثناء تنفيذ الطلب.",
         ephemeral: true
       }).catch(() => {});
     }
   }
 });
 
-// ================= DASHBOARD =================
+// =================================
+// DISCORD OAUTH
+// =================================
 
-app.get("/", (req, res) => {
-  res.redirect("/dashboard");
+app.get("/auth/discord", (req, res) => {
+  const url = new URL(
+    "https://discord.com/oauth2/authorize"
+  );
+
+  url.searchParams.set("client_id", process.env.CLIENT_ID);
+  url.searchParams.set(
+    "redirect_uri",
+    process.env.BASE_URL + "/auth/discord/callback"
+  );
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "identify guilds");
+
+  res.redirect(url.toString());
 });
 
-app.get("/dashboard", (req, res) => {
-  if (!req.session.user) {
-    return res.send(`
-      <!DOCTYPE html>
-      <html lang="ar" dir="rtl">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>NOVIX Dashboard</title>
-      </head>
-      <body>
-        <h1>NOVIX</h1>
-        <p>لوحة تحكم بوت NOVIX</p>
-        <a href="/auth/discord">تسجيل الدخول عبر Discord</a>
-      </body>
-      </html>
-    `);
-  }
-
-  res.redirect("/dashboard/servers");
-});
-
-// ================= SERVERS =================
-
-app.get("/dashboard/servers", async (req, res) => {
-  if (!req.session.user) return res.redirect("/dashboard");
-
+app.get("/auth/discord/callback", async (req, res) => {
   try {
-    const response = await fetch(
-      "https://discord.com/api/users/@me/guilds",
+    const code = req.query.code;
+
+    if (!code) return res.redirect("/");
+
+    const tokenResponse = await fetch(
+      "https://discord.com/api/oauth2/token",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({
+          client_id: process.env.CLIENT_ID,
+          client_secret: process.env.CLIENT_SECRET,
+          grant_type: "authorization_code",
+          code,
+          redirect_uri:
+            process.env.BASE_URL + "/auth/discord/callback"
+        })
+      }
+    );
+
+    const tokens = await tokenResponse.json();
+
+    if (!tokenResponse.ok) {
+      console.error("OAUTH ERROR:", tokens);
+      return res.status(401).send("Discord login failed.");
+    }
+
+    const userResponse = await fetch(
+      "https://discord.com/api/users/@me",
       {
         headers: {
-          Authorization: `Bearer ${req.session.accessToken}`
+          Authorization: `Bearer ${tokens.access_token}`
         }
       }
     );
 
-    const guilds = await response.json();
+    const user = await userResponse.json();
 
-    const servers = guilds.filter(guild =>
-      client.guilds.cache.has(guild.id) &&
-      (Number(guild.permissions) & 0x20) === 0x20
+    const guildResponse = await fetch(
+      "https://discord.com/api/users/@me/guilds",
+      {
+        headers: {
+          Authorization: `Bearer ${tokens.access_token}`
+        }
+      }
     );
 
-    res.send(`
-      <html lang="ar" dir="rtl">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>NOVIX Servers</title>
-      </head>
-      <body>
-        <h1>NOVIX</h1>
-        <h2>اختر السيرفر</h2>
-        ${servers.map(guild => `
-          <div>
-            <h3>${guild.name}</h3>
-            <a href="/dashboard/${guild.id}">إدارة السيرفر</a>
-          </div>
-        `).join("")}
-        <a href="/logout">تسجيل الخروج</a>
-      </body>
-      </html>
-    `);
+    const guilds = await guildResponse.json();
+
+    req.session.user = user;
+    req.session.guilds = guilds;
+
+    res.redirect("/dashboard");
+
   } catch (error) {
-    console.error(error);
-    res.status(500).send("حدث خطأ أثناء تحميل السيرفرات.");
+    console.error("CALLBACK ERROR:", error);
+    res.status(500).send("Login error.");
   }
 });
 
-// ================= SERVER SETTINGS =================
+// =================================
+// DASHBOARD HELPERS
+// =================================
 
-app.get("/dashboard/:guildId", (req, res) => {
-  if (!req.session.user) return res.redirect("/dashboard");
+function escapeHTML(value) {
+  return String(value || "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[char]);
+}
 
-  const guild = client.guilds.cache.get(req.params.guildId);
+function requireLogin(req, res, next) {
+  if (!req.session.user) {
+    return res.redirect("/auth/discord");
+  }
 
-  if (!guild) return res.status(404).send("السيرفر غير موجود.");
+  next();
+}
 
-  const settings = db[guild.id] || {};
+// =================================
+// HOME
+// =================================
 
+app.get("/", (req, res) => {
   res.send(`
-    <html lang="ar" dir="rtl">
-    <head>
-      <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>NOVIX Dashboard</title>
-    </head>
-    <body>
+  <!DOCTYPE html>
+  <html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NOVIX</title>
+    <style>
+      *{box-sizing:border-box}
+      body{
+        margin:0;
+        background:#090909;
+        color:white;
+        font-family:Arial,sans-serif;
+        display:flex;
+        align-items:center;
+        justify-content:center;
+        min-height:100vh;
+      }
+      .box{
+        width:90%;
+        max-width:550px;
+        padding:35px;
+        border:1px solid #292929;
+        border-radius:20px;
+        background:#111;
+        text-align:center;
+      }
+      h1{font-size:45px;color:#ed3544}
+      p{color:#aaa;line-height:2}
+      a{
+        display:inline-block;
+        padding:14px 30px;
+        background:#e53945;
+        color:white;
+        text-decoration:none;
+        border-radius:10px;
+        font-weight:bold;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="box">
       <h1>NOVIX</h1>
-      <h2>${guild.name}</h2>
-
-      <form method="POST" action="/dashboard/${guild.id}/save">
-
-        <h3>Welcome - الترحيب</h3>
-        <label>روم الترحيب</label>
-        <input name="welcomeChannel"
-          value="${settings.welcomeChannel || ""}">
-
-        <label>رسالة الترحيب</label>
-        <input name="welcomeMessage"
-          value="${settings.welcomeMessage || ""}">
-
-        <h3>Goodbye - المغادرة</h3>
-        <label>روم المغادرة</label>
-        <input name="goodbyeChannel"
-          value="${settings.goodbyeChannel || ""}">
-
-        <label>رسالة المغادرة</label>
-        <input name="goodbyeMessage"
-          value="${settings.goodbyeMessage || ""}">
-
-        <h3>Auto Role - الرتب التلقائية</h3>
-        <label>معرف الرتبة</label>
-        <input name="autoRole"
-          value="${settings.autoRole || ""}">
-
-        <button type="submit">حفظ الإعدادات</button>
-      </form>
-
-      <a href="/dashboard/servers">رجوع</a>
-    </body>
-    </html>
+      <p>لوحة تحكم بوت NOVIX</p>
+      <a href="/auth/discord">
+        تسجيل الدخول باستخدام Discord
+      </a>
+    </div>
+  </body>
+  </html>
   `);
 });
 
-// ================= SAVE SETTINGS =================
+// =================================
+// GUILD SELECT
+// =================================
 
-app.post(
-  "/dashboard/:guildId/save",
-  express.urlencoded({ extended: true }),
-  (req, res) => {
-    if (!req.session.user) return res.redirect("/dashboard");
+app.get("/dashboard", requireLogin, (req, res) => {
+  const guilds = (req.session.guilds || []).filter(guild =>
+    (BigInt(guild.permissions) & 0x20n) === 0x20n
+  );
 
-    const guild = client.guilds.cache.get(req.params.guildId);
+  const cards = guilds.map(guild => `
+    <a class="card" href="/dashboard/${guild.id}">
+      <span>${escapeHTML(guild.name)}</span>
+      <small>فتح الإعدادات ←</small>
+    </a>
+  `).join("");
 
-    if (!guild) return res.status(404).send("السيرفر غير موجود.");
+  res.send(`
+  <!DOCTYPE html>
+  <html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NOVIX Dashboard</title>
+    <style>
+      *{box-sizing:border-box}
+      body{margin:0;background:#090909;color:white;font-family:Arial}
+      header{padding:25px;background:#111;border-bottom:1px solid #292929}
+      h1{color:#e53945;margin:0}
+      main{padding:25px;max-width:1000px;margin:auto}
+      .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:15px}
+      .card{
+        display:block;padding:25px;background:#151515;
+        border:1px solid #292929;border-radius:14px;
+        color:white;text-decoration:none
+      }
+      .card:hover{border-color:#e53945}
+      small{display:block;color:#e53945;margin-top:12px}
+      a.logout{color:#ff737d}
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>NOVIX</h1>
+      <p>مرحبًا ${escapeHTML(req.session.user.username)}</p>
+      <a class="logout" href="/logout">تسجيل الخروج</a>
+    </header>
+    <main>
+      <h2>اختر السيرفر</h2>
+      <div class="grid">
+        ${cards || "لا توجد سيرفرات تملك صلاحية إدارتها."}
+      </div>
+    </main>
+  </body>
+  </html>
+  `);
+});
 
-    db[guild.id] = {
-      ...db[guild.id],
-      welcomeChannel: req.body.welcomeChannel,
-      welcomeMessage: req.body.welcomeMessage,
-      goodbyeChannel: req.body.goodbyeChannel,
-      goodbyeMessage: req.body.goodbyeMessage,
-      autoRole: req.body.autoRole
-    };
+// =================================
+// GUILD SETTINGS
+// =================================
 
-    saveDB();
+app.get("/dashboard/:guildId", requireLogin, (req, res) => {
+  const guildId = req.params.guildId;
 
-    res.redirect(`/dashboard/${guild.id}`);
+  const guild = (req.session.guilds || []).find(
+    item => item.id === guildId
+  );
+
+  if (!guild || !(BigInt(guild.permissions) & 0x20n)) {
+    return res.status(403).send("ليس لديك صلاحية إدارة هذا السيرفر.");
   }
-);
 
-// ================= LOGOUT =================
+  const settings = getSettings(guildId);
+
+  const fields = [
+    ["welcomeChannel", "قناة الترحيب"],
+    ["goodbyeChannel", "قناة المغادرة"],
+    ["welcomeText", "رسالة الترحيب"],
+    ["goodbyeText", "رسالة المغادرة"],
+    ["autoRole", "رتبة تلقائية"],
+    ["supportRole", "رتبة الدعم"],
+    ["ticketCategory", "تصنيف التذاكر"],
+    ["ticketLogs", "سجل التذاكر"],
+    ["suggestionChannel", "قناة الاقتراحات"],
+    ["logsChannel", "قناة السجلات"]
+  ];
+
+  const inputs = fields.map(([key, label]) => `
+    <label>${label}</label>
+    <input name="${key}" value="${escapeHTML(settings[key])}">
+  `).join("");
+
+  res.send(`
+  <!DOCTYPE html>
+  <html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NOVIX Settings</title>
+    <style>
+      *{box-sizing:border-box}
+      body{margin:0;background:#090909;color:white;font-family:Arial}
+      header{padding:22px;background:#111;border-bottom:1px solid #292929}
+      h1{color:#e53945}
+      main{max-width:750px;margin:auto;padding:20px}
+      .panel{background:#121212;padding:22px;border-radius:16px;border:1px solid #292929}
+      label{display:block;margin:18px 0 8px;color:#ccc}
+      input{
+        width:100%;padding:13px;border-radius:8px;
+        background:#080808;border:1px solid #333;color:white
+      }
+      button{
+        width:100%;padding:15px;margin-top:25px;
+        background:#e53945;color:white;border:0;
+        border-radius:9px;font-weight:bold;font-size:16px
+      }
+      a{color:#ff737d}
+      .check{display:flex;align-items:center;gap:10px;margin-top:18px}
+      .check input{width:auto}
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>NOVIX</h1>
+      <p>${escapeHTML(guild.name)}</p>
+      <a href="/dashboard">العودة للسيرفرات</a>
+    </header>
+    <main>
+      <form class="panel" method="POST">
+        <h2>إعدادات السيرفر</h2>
+        ${inputs}
+
+        <label class="check">
+          <input type="checkbox" name="automod" value="true"
+            ${settings.automod ? "checked" : ""}>
+          تفعيل الحماية
+        </label>
+
+        <label class="check">
+          <input type="checkbox" name="blockLinks" value="true"
+            ${settings.blockLinks ? "checked" : ""}>
+          منع الروابط
+        </label>
+
+        <button type="submit">حفظ الإعدادات</button>
+      </form>
+    </main>
+  </body>
+  </html>
+  `);
+});
+
+// =================================
+// SAVE SETTINGS
+// =================================
+
+app.post("/dashboard/:guildId", requireLogin, (req, res) => {
+  const guildId = req.params.guildId;
+
+  const guild = (req.session.guilds || []).find(
+    item => item.id === guildId
+  );
+
+  if (!guild || !(BigInt(guild.permissions) & 0x20n)) {
+    return res.status(403).send("غير مصرح.");
+  }
+
+  const settings = getSettings(guildId);
+
+  const allowedFields = [
+    "welcomeChannel",
+    "goodbyeChannel",
+    "welcomeText",
+    "goodbyeText",
+    "autoRole",
+    "supportRole",
+    "ticketCategory",
+    "ticketLogs",
+    "suggestionChannel",
+    "logsChannel"
+  ];
+
+  for (const field of allowedFields) {
+    if (typeof req.body[field] === "string") {
+      settings[field] = req.body[field].slice(0, 1000);
+    }
+  }
+
+  settings.automod = req.body.automod === "true";
+  settings.blockLinks = req.body.blockLinks === "true";
+
+  saveDB();
+
+  res.redirect(`/dashboard/${guildId}`);
+});
+
+// =================================
+// LOGOUT
+// =================================
 
 app.get("/logout", (req, res) => {
   req.session.destroy(() => {
-    res.redirect("/dashboard");
+    res.redirect("/");
   });
 });
 
-// ================= HEALTH =================
+// =================================
+// HEALTH
+// =================================
 
 app.get("/health", (req, res) => {
   res.json({
     status: "online",
-    bot: client.user ? client.user.tag : "starting",
-    name: "NOVIX"
+    bot: client.isReady()
   });
 });
 
-// ================= START SERVER =================
+// =================================
+// ERROR HANDLING
+// =================================
 
-
-app.listen(PORT, () => {
-  console.log(`NOVIX Dashboard running on port ${PORT}`);
+app.use((error, req, res, next) => {
+  console.error("SERVER ERROR:", error);
+  res.status(500).send("حدث خطأ في NOVIX.");
 });
 
-client.login(process.env.DISCORD_BOT_TOKEN);
+// =================================
+// START SERVER
+// =================================
+
+app.listen(PORT, () => {
+  console.log(`NOVIX WEBSITE RUNNING ON ${PORT}`);
+});
+
+client.login(process.env.DISCORD_BOT_TOKEN)
+  .catch(error => {
+    console.error("DISCORD LOGIN ERROR:", error);
+  });
