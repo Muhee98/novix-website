@@ -1082,4 +1082,444 @@ app.post(
 
 // ==========================================
 // TICKET INTERACTIONS
-// =====================================
+// ==========================================
+
+bot.on(Events.InteractionCreate, async interaction => {
+  try {
+
+    if (!interaction.isButton()) return;
+
+    // OPEN TICKET
+    if (interaction.customId === "novix_ticket_open") {
+
+      if (!interaction.guild) return;
+
+      const guild = interaction.guild;
+      const member = interaction.member;
+
+      const existing = guild.channels.cache.find(channel =>
+        channel.type === ChannelType.GuildText &&
+        channel.topic === `NOVIX_TICKET_OWNER:${member.id}`
+      );
+
+      if (existing) {
+        return interaction.reply({
+          content: `لديك تكت مفتوح بالفعل: ${existing}`,
+          ephemeral: true
+        });
+      }
+
+      const settings = await settingsFor(guild.id);
+
+      if (!settings.ticketEnabled) {
+        return interaction.reply({
+          content: "نظام التكت معطل حاليًا.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.deferReply({
+        ephemeral: true
+      });
+
+      const overwrites = [
+        {
+          id: guild.id,
+          deny: [PermissionFlagsBits.ViewChannel]
+        },
+        {
+          id: member.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory
+          ]
+        },
+        {
+          id: bot.user.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ManageChannels,
+            PermissionFlagsBits.ReadMessageHistory
+          ]
+        }
+      ];
+
+      if (settings.supportRole) {
+        overwrites.push({
+          id: settings.supportRole,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory
+          ]
+        });
+      }
+
+      const ticket = await guild.channels.create({
+        name: `ticket-${member.user.username}`
+          .toLowerCase()
+          .replace(/[^a-z0-9-]/g, "")
+          .slice(0, 90),
+        type: ChannelType.GuildText,
+        topic: `NOVIX_TICKET_OWNER:${member.id}`,
+        permissionOverwrites: overwrites
+      });
+
+      const closeRow = new ActionRowBuilder()
+        .addComponents(
+          new ButtonBuilder()
+            .setCustomId("novix_ticket_close")
+            .setLabel("Close Ticket / إغلاق")
+            .setEmoji("🔒")
+            .setStyle(ButtonStyle.Danger)
+        );
+
+      await ticket.send({
+        content:
+          `${member} ` +
+          (settings.supportRole
+            ? `<@&${settings.supportRole}>`
+            : ""),
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xe33442)
+            .setTitle("NOVIX SUPPORT")
+            .setDescription(
+              `أهلًا ${member}!\n\n` +
+              "يرجى توضيح مشكلتك وسيتم الرد عليك قريبًا."
+            )
+            .setFooter({
+              text: "NOVIX V4 SUPPORT SYSTEM"
+            })
+        ],
+        components: [closeRow],
+        allowedMentions: {
+          users: [member.id],
+          roles: settings.supportRole
+            ? [settings.supportRole]
+            : []
+        }
+      });
+
+      await interaction.editReply({
+        content: `تم إنشاء تذكرتك بنجاح: ${ticket}`
+      });
+    }
+
+    // CLOSE TICKET
+    if (interaction.customId === "novix_ticket_close") {
+
+      const channel = interaction.channel;
+
+      if (!channel || !channel.topic ||
+          !channel.topic.startsWith("NOVIX_TICKET_OWNER:")) {
+        return interaction.reply({
+          content: "هذه ليست تذكرة NOVIX.",
+          ephemeral: true
+        });
+      }
+
+      const ownerId = channel.topic.split(":")[1];
+
+      const isOwner = interaction.user.id === ownerId;
+
+      const isStaff =
+        interaction.memberPermissions?.has(
+          PermissionFlagsBits.ManageChannels
+        ) ||
+        interaction.memberPermissions?.has(
+          PermissionFlagsBits.Administrator
+        ) ||
+        interaction.member.roles?.cache?.some(role =>
+          role.permissions.has(
+            PermissionFlagsBits.ManageChannels
+          )
+        );
+
+      if (!isOwner && !isStaff) {
+        return interaction.reply({
+          content: "ليس لديك صلاحية إغلاق هذه التذكرة.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.reply({
+        content: "سيتم إغلاق التذكرة خلال 5 ثوانٍ..."
+      });
+
+      setTimeout(async () => {
+        try {
+          await channel.delete("NOVIX Ticket Closed");
+        } catch (error) {
+          console.error("Ticket close error:", error);
+        }
+      }, 5000);
+    }
+
+  } catch (error) {
+    console.error("NOVIX Interaction Error:", error);
+
+    if (interaction.isRepliable() && !interaction.replied &&
+        !interaction.deferred) {
+      await interaction.reply({
+        content: "حدث خطأ أثناء تنفيذ العملية.",
+        ephemeral: true
+      }).catch(() => {});
+    }
+  }
+});
+
+
+// ==========================================
+// WELCOME SYSTEM
+// ==========================================
+
+bot.on(Events.GuildMemberAdd, async member => {
+  try {
+
+    const settings = await settingsFor(member.guild.id);
+
+    // AUTO ROLE
+    if (settings.autoRole) {
+      const role = member.guild.roles.cache.get(
+        settings.autoRole
+      );
+
+      if (role) {
+        await member.roles.add(role).catch(error => {
+          console.error("NOVIX Auto Role Error:", error);
+        });
+      }
+    }
+
+    // WELCOME MESSAGE
+    if (settings.welcomeChannel) {
+
+      const channel = member.guild.channels.cache.get(
+        settings.welcomeChannel
+      );
+
+      if (channel && channel.isTextBased()) {
+
+        const message = templateMessage(
+          settings.welcomeMessage,
+          member
+        );
+
+        await channel.send({
+          content: message,
+          allowedMentions: {
+            users: [member.id]
+          }
+        });
+      }
+    }
+
+  } catch (error) {
+    console.error("NOVIX Welcome Error:", error);
+  }
+});
+
+
+// ==========================================
+// GOODBYE SYSTEM
+// ==========================================
+
+bot.on(Events.GuildMemberRemove, async member => {
+  try {
+
+    const settings = await settingsFor(member.guild.id);
+
+    if (!settings.goodbyeChannel) return;
+
+    const channel = member.guild.channels.cache.get(
+      settings.goodbyeChannel
+    );
+
+    if (!channel || !channel.isTextBased()) return;
+
+    const message = templateMessage(
+      settings.goodbyeMessage,
+      member
+    );
+
+    await channel.send({
+      content: message,
+      allowedMentions: {
+        users: []
+      }
+    });
+
+  } catch (error) {
+    console.error("NOVIX Goodbye Error:", error);
+  }
+});
+
+
+// ==========================================
+// AUTO MESSAGE SYSTEM
+// ==========================================
+
+async function runAutoMessages() {
+
+  for (const guild of bot.guilds.cache.values()) {
+
+    try {
+
+      const settings = await settingsFor(guild.id);
+
+      if (
+        !settings.autoMessageChannel ||
+        !settings.autoMessageText
+      ) continue;
+
+      const channel = guild.channels.cache.get(
+        settings.autoMessageChannel
+      );
+
+      if (!channel || !channel.isTextBased()) continue;
+
+      const interval =
+        (Number(settings.autoMessageMinutes) || 60) *
+        60 * 1000;
+
+      const lastSent =
+        autoMessageLastSent.get(guild.id) || 0;
+
+      if (Date.now() - lastSent < interval) continue;
+
+      await channel.send({
+        content: settings.autoMessageText
+      });
+
+      autoMessageLastSent.set(guild.id, Date.now());
+
+    } catch (error) {
+      console.error("NOVIX Auto Message Error:", error);
+    }
+  }
+}
+
+
+// ==========================================
+// BOT READY
+// ==========================================
+
+bot.once(Events.ClientReady, async client => {
+
+  console.log("--------------------------------");
+  console.log("NOVIX V4 IS ONLINE");
+  console.log(`Bot: ${client.user.tag}`);
+  console.log(`Servers: ${client.guilds.cache.size}`);
+  console.log("--------------------------------");
+
+  client.user.setPresence({
+    activities: [
+      {
+        name: "NOVIX V4 | BUILT TO LEAD",
+        type: 3
+      }
+    ],
+    status: "online"
+  });
+
+  setInterval(runAutoMessages, 60 * 1000);
+
+});
+
+
+// ==========================================
+// LOGOUT
+// ==========================================
+
+app.get("/logout", (req, res, next) => {
+
+  req.logout(error => {
+
+    if (error) return next(error);
+
+    req.session.destroy(() => {
+      res.redirect("/");
+    });
+
+  });
+
+});
+
+
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
+app.get("/health", (req, res) => {
+
+  res.json({
+    name: "NOVIX",
+    version: "4.0.0",
+    status: "online",
+    bot: bot.isReady(),
+    servers: bot.guilds.cache.size
+  });
+
+});
+
+
+// ==========================================
+// ERROR HANDLING
+// ==========================================
+
+process.on("unhandledRejection", error => {
+  console.error("NOVIX Unhandled Rejection:", error);
+});
+
+process.on("uncaughtException", error => {
+  console.error("NOVIX Uncaught Exception:", error);
+});
+
+
+// ==========================================
+// DATABASE + BOT + WEBSITE START
+// ==========================================
+
+async function startNOVIX() {
+
+  try {
+
+    console.log("NOVIX is starting...");
+
+    await initDatabase();
+
+    console.log("Database connected.");
+
+    if (!process.env.DISCORD_BOT_TOKEN) {
+      throw new Error("DISCORD_BOT_TOKEN is missing!");
+    }
+
+    await bot.login(process.env.DISCORD_BOT_TOKEN);
+
+    console.log("Discord bot login successful.");
+
+    const PORT = process.env.PORT || 3000;
+
+    app.listen(PORT, "0.0.0.0", () => {
+
+      console.log("--------------------------------");
+      console.log("NOVIX DASHBOARD IS RUNNING");
+      console.log(`PORT: ${PORT}`);
+      console.log("--------------------------------");
+
+    });
+
+  } catch (error) {
+
+    console.error("NOVIX STARTUP FAILED:", error);
+
+    process.exit(1);
+
+  }
+
+}
+
+startNOVIX();
