@@ -1,6 +1,6 @@
 {
   "name": "novix",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "NOVIX Discord Bot Dashboard",
   "main": "server.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "express-session": "^1.18.1",
     "passport": "^0.7.0",
     "passport-discord": "^0.1.4",
-    "discord.js": "^14.19.3"
+    "discord.js": "^14.19.3",
+    "pg": "^8.16.3"
   }
 }
