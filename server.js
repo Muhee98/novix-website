@@ -1086,7 +1086,6 @@ app.get("/health", (req, res) => {
 
 // ================= START SERVER =================
 
-const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`NOVIX Dashboard running on port ${PORT}`);
