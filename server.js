@@ -1274,8 +1274,8 @@ function canManageGuild(req, guildId) {
 // SERVER DASHBOARD
 // =============================
 
-app.get("/dashboard/:guildId", requireLogin, (req, res) => {
-  const guildId = req.params.guildId;
+app.get("/dashboard/:guildId", requireLogin, async (req, res) => {
+  const guildId = req.params.guildId
 
   if (!canManageGuild(req, guildId)) {
     return res.status(403).send("ليس لديك صلاحية إدارة هذا السيرفر.");
@@ -1343,9 +1343,11 @@ app.get("/dashboard/:guildId", requireLogin, (req, res) => {
         <div class="box">
           <h3>الترحيب</h3>
 
-          <label>معرّف روم الترحيب</label>
-          <input name="welcomeChannel"
-            value="${escapeHTML(settings.welcomeChannel)}">
+          <label>اختر روم الترحيب</label>
+<select name="welcomeChannel">
+  <option value="">اختر رومًا</option>
+  ${channelOptions(settings.welcomeChannel)}
+</select>
 
           <label>رسالة الترحيب</label>
           <textarea name="welcomeText">${escapeHTML(settings.welcomeText)}</textarea>
@@ -1354,9 +1356,11 @@ app.get("/dashboard/:guildId", requireLogin, (req, res) => {
         <div class="box">
           <h3>المغادرة</h3>
 
-          <label>معرّف روم المغادرة</label>
-          <input name="goodbyeChannel"
-            value="${escapeHTML(settings.goodbyeChannel)}">
+          <label>اختر روم المغادرة</label>
+<select name="goodbyeChannel">
+  <option value="">اختر رومًا</option>
+  ${channelOptions(settings.goodbyeChannel)}
+</select>
 
           <label>رسالة المغادرة</label>
           <textarea name="goodbyeText">${escapeHTML(settings.goodbyeText)}</textarea>
@@ -1365,9 +1369,11 @@ app.get("/dashboard/:guildId", requireLogin, (req, res) => {
         <div class="box">
           <h3>الرتبة التلقائية</h3>
 
-          <label>معرّف الرتبة</label>
-          <input name="autoRole"
-            value="${escapeHTML(settings.autoRole)}">
+          <label>اختر الرتبة التلقائية</label>
+<select name="autoRole">
+  <option value="">بدون رتبة</option>
+  ${roleOptions(settings.autoRole)}
+</select>
         </div>
 
         <div class="box">
@@ -1438,6 +1444,38 @@ app.post("/dashboard/:guildId/save", requireLogin, (req, res) => {
   }
 
   const settings = cfg(guildId);
+  const botGuild = await client.guilds.fetch(guildId);
+
+const roles = await botGuild.roles.fetch();
+const channels = await botGuild.channels.fetch();
+
+const roleOptions = selected => roles
+  .filter(role => role.id !== guildId && !role.managed)
+  .map(role => `<option value="${role.id}" ${role.id === selected ? "selected" : ""}>${escapeHTML(role.name)}</option>`)
+  .join("");
+
+const channelOptions = selected => channels
+  .filter(channel => channel && channel.type === ChannelType.GuildText)
+  .map(channel => `<option value="${channel.id}" ${channel.id === selected ? "selected" : ""}># ${escapeHTML(channel.name)}</option>`)
+  .join("");
+
+const categoryOptions = selected => channels
+  .filter(channel => channel && channel.type === ChannelType.GuildCategory)
+  .map(channel => `<option value="${channel.id}" ${channel.id === selected ? "selected" : ""}>${escapeHTML(channel.name)}</option>`)
+  .join("");
+  .filter(role => role.id !== guildId && !role.managed)
+  .map(role => `<option value="${role.id}">${escapeHTML(role.name)}</option>`)
+  .join("");
+
+const channelOptions = channels
+  .filter(channel => channel && channel.type === ChannelType.GuildText)
+  .map(channel => `<option value="${channel.id}"># ${escapeHTML(channel.name)}</option>`)
+  .join("");
+
+const categoryOptions = channels
+  .filter(channel => channel && channel.type === ChannelType.GuildCategory)
+  .map(channel => `<option value="${channel.id}">${escapeHTML(channel.name)}</option>`)
+  .join("");
 
   const fields = [
     "welcomeChannel",
