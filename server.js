@@ -1,57 +1,52 @@
-// ==========================================
-// NOVIX V4 - THE NEXT GENERATION
-// ==========================================
+require("dotenv").config();
 
 const express = require("express");
 const session = require("express-session");
 const passport = require("passport");
 const DiscordStrategy = require("passport-discord").Strategy;
+const { Pool } = require("pg");
 
 const {
   Client,
   GatewayIntentBits,
+  Partials,
+  PermissionsBitField,
   ChannelType,
-  PermissionFlagsBits,
+  EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  Events,
-  EmbedBuilder
+  StringSelectMenuBuilder,
+  REST,
+  Routes,
+  SlashCommandBuilder
 } = require("discord.js");
 
-const {
-  initDatabase,
-  getSettings,
-  saveSettings
-} = require("./database");
-
-// ==========================================
-// ENVIRONMENT
-// ==========================================
-
-const required = [
-  "SESSION_SECRET",
-  "DISCORD_CLIENT_ID",
-  "DISCORD_CLIENT_SECRET",
-  "CALLBACK_URL"
-];
-
-for (const key of required) {
-  if (!process.env[key]) {
-    throw new Error(`Missing environment variable: ${key}`);
-  }
-}
-
-// ==========================================
-// EXPRESS
-// ==========================================
-
 const app = express();
+const PORT = process.env.PORT || 3000;
 
-app.set("trust proxy", 1);
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
 
-app.use(express.urlencoded({ extended: true }));
+const bot = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMessageReactions
+  ],
+  partials: [
+    Partials.Message,
+    Partials.Channel,
+    Partials.Reaction
+  ]
+});
+
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 app.use(session({
   secret: process.env.SESSION_SECRET,
@@ -60,25 +55,15 @@ app.use(session({
   cookie: {
     httpOnly: true,
     sameSite: "lax",
-    secure: "auto",
-    maxAge: 7 * 24 * 60 * 60 * 1000
+    secure: process.env.NODE_ENV === "production"
   }
 }));
 
 app.use(passport.initialize());
 app.use(passport.session());
 
-// ==========================================
-// DISCORD LOGIN
-// ==========================================
-
-passport.serializeUser((user, done) => {
-  done(null, user);
-});
-
-passport.deserializeUser((user, done) => {
-  done(null, user);
-});
+passport.serializeUser((user, done) => done(null, user));
+passport.deserializeUser((user, done) => done(null, user));
 
 passport.use(new DiscordStrategy({
   clientID: process.env.DISCORD_CLIENT_ID,
@@ -89,1180 +74,711 @@ passport.use(new DiscordStrategy({
   done(null, profile);
 }));
 
-// ==========================================
-// DISCORD BOT
-// ==========================================
+// =====================================
+// DATABASE
+// =====================================
 
-const bot = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers
-  ]
-});
+async function initDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS novix_settings (
+      guild_id TEXT PRIMARY KEY,
+      settings JSONB NOT NULL DEFAULT '{}'::jsonb
+    )
+  `);
 
-// ==========================================
-// DATABASE SETTINGS
-// ==========================================
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS novix_tickets (
+      channel_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      category TEXT DEFAULT 'support',
+      claimed_by TEXT,
+      status TEXT DEFAULT 'open',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
 
-const cache = new Map();
-const autoMessageLastSent = new Map();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS novix_giveaways (
+      message_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      prize TEXT NOT NULL,
+      ends_at TIMESTAMPTZ NOT NULL,
+      ended BOOLEAN DEFAULT FALSE
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS novix_commands (
+      guild_id TEXT NOT NULL,
+      command TEXT NOT NULL,
+      response TEXT NOT NULL,
+      PRIMARY KEY(guild_id, command)
+    )
+  `);
+
+  console.log("NOVIX DATABASE READY");
+}
 
 const defaults = {
   language: "ar",
+  prefix: "!",
 
-  ticketEnabled: true,
-  ticketChannel: "",
-  supportRole: "",
-  ticketTitle: "NOVIX SUPPORT",
-  ticketDescription: "اضغط الزر أدناه لفتح تذكرة دعم.",
+  welcome: {
+    enabled: false,
+    channel: "",
+    message: "أهلاً {user} بك في {server}! أنت العضو رقم {count}."
+  },
 
-  welcomeChannel: "",
-  welcomeMessage:
-    "أهلًا {user} في {server}! أنت العضو رقم {count} 🎉",
+  goodbye: {
+    enabled: false,
+    channel: "",
+    message: "غادر {user} السيرفر."
+  },
 
-  goodbyeChannel: "",
-  goodbyeMessage:
-    "غادر {user} السيرفر. نتمنا لك التوفيق.",
+  autorole: {
+    enabled: false,
+    role: ""
+  },
 
-  autoRole: "",
+  tickets: {
+    enabled: true,
+    category: "",
+    supportRole: "",
+    logChannel: "",
+    maxOpen: 1
+  },
 
-  autoMessageChannel: "",
-  autoMessageText: "",
-  autoMessageMinutes: 60
+  automod: {
+    enabled: false,
+    links: false,
+    invites: false,
+    words: []
+  },
+
+  logs: {
+    enabled: false,
+    channel: ""
+  },
+
+  suggestions: {
+    enabled: false,
+    channel: ""
+  }
 };
 
-async function settingsFor(guildId) {
-  if (!cache.has(guildId)) {
-    const saved = await getSettings(guildId);
+async function getSettings(guildId) {
+  const result = await pool.query(
+    "SELECT settings FROM novix_settings WHERE guild_id=$1",
+    [guildId]
+  );
 
-    cache.set(guildId, {
-      ...defaults,
-      ...(saved || {})
-    });
-  }
-
-  return cache.get(guildId);
-}
-
-async function updateSettings(guildId, patch) {
-  const next = {
-    ...(await settingsFor(guildId)),
-    ...patch
+  return {
+    ...defaults,
+    ...(result.rows[0]?.settings || {})
   };
-
-  cache.set(guildId, next);
-
-  await saveSettings(guildId, next);
-
-  return next;
 }
 
-// ==========================================
-// HELPERS
-// ==========================================
+async function saveSettings(guildId, settings) {
+  await pool.query(`
+    INSERT INTO novix_settings(guild_id,settings)
+    VALUES($1,$2)
+    ON CONFLICT(guild_id)
+    DO UPDATE SET settings=EXCLUDED.settings
+  `, [guildId, JSON.stringify(settings)]);
+}
 
-const esc = (value = "") =>
-  String(value).replace(/[&<>"']/g, c => ({
+function escapeHtml(value = "") {
+  return String(value).replace(/[&<>"']/g, c => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
     "'": "&#39;"
-  }[c]));
-
-function language(req, settings) {
-  const lang =
-    req.query.lang ||
-    req.body.lang ||
-    settings?.language ||
-    "ar";
-
-  return lang === "en" ? "en" : "ar";
+  })[c]);
 }
 
-function tr(lang, ar, en) {
-  return lang === "en" ? en : ar;
-}
-
-function templateMessage(text, member) {
-  return String(text || "")
+function fillMessage(message, member) {
+  return String(message || "")
     .replaceAll("{user}", `<@${member.id}>`)
     .replaceAll("{server}", member.guild.name)
     .replaceAll("{count}", String(member.guild.memberCount));
 }
 
-function loginRequired(req, res, next) {
-  if (!req.isAuthenticated()) {
-    return res.redirect("/");
-  }
+// =====================================
+// LOGGING
+// =====================================
 
-  next();
+async function sendLog(guild, message) {
+  try {
+    const settings = await getSettings(guild.id);
+    if (!settings.logs.enabled || !settings.logs.channel) return;
+
+    const channel = guild.channels.cache.get(settings.logs.channel);
+    if (channel) {
+      await channel.send({
+        embeds: [
+          new EmbedBuilder()
+            .setColor("#e21b2d")
+            .setDescription(message)
+            .setTimestamp()
+        ]
+      });
+    }
+  } catch (error) {
+    console.error("LOG ERROR:", error);
+  }
 }
 
-function guildAccess(req, res, next) {
-  const item = (req.user.guilds || []).find(
-    g => g.id === req.params.id
+// =====================================
+// WELCOME / GOODBYE / AUTOROLE
+// =====================================
+
+bot.on("guildMemberAdd", async member => {
+  try {
+    const settings = await getSettings(member.guild.id);
+
+    if (settings.autorole.enabled && settings.autorole.role) {
+      const role = member.guild.roles.cache.get(settings.autorole.role);
+      if (role && role.position < member.guild.members.me.roles.highest.position) {
+        await member.roles.add(role).catch(() => {});
+      }
+    }
+
+    if (settings.welcome.enabled && settings.welcome.channel) {
+      const channel = member.guild.channels.cache.get(settings.welcome.channel);
+
+      if (channel) {
+        await channel.send({
+          content: fillMessage(settings.welcome.message, member)
+        });
+      }
+    }
+
+    await sendLog(member.guild, `انضم عضو جديد: <@${member.id}>`);
+  } catch (error) {
+    console.error("WELCOME ERROR:", error);
+  }
+});
+
+bot.on("guildMemberRemove", async member => {
+  try {
+    const settings = await getSettings(member.guild.id);
+
+    if (settings.goodbye.enabled && settings.goodbye.channel) {
+      const channel = member.guild.channels.cache.get(settings.goodbye.channel);
+
+      if (channel) {
+        await channel.send({
+          content: fillMessage(settings.goodbye.message, member)
+        });
+      }
+    }
+
+    await sendLog(member.guild, `غادر عضو السيرفر: ${member.user.tag}`);
+  } catch (error) {
+    console.error("GOODBYE ERROR:", error);
+  }
+});
+
+// =====================================
+// AUTOMOD
+// =====================================
+
+bot.on("messageCreate", async message => {
+  if (!message.guild || message.author.bot) return;
+
+  try {
+    const settings = await getSettings(message.guild.id);
+
+    const custom = await pool.query(
+      "SELECT response FROM novix_commands WHERE guild_id=$1 AND command=$2",
+      [message.guild.id, message.content.trim().toLowerCase()]
+    );
+
+    if (custom.rows.length) {
+      await message.reply(custom.rows[0].response);
+    }
+
+    if (!settings.automod.enabled) return;
+    if (message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) return;
+
+    const text = message.content.toLowerCase();
+
+    const hasInvite = /discord\.gg\/|discord\.com\/invite\//i.test(text);
+    const hasLink = /https?:\/\/|www\./i.test(text);
+    const hasBadWord = (settings.automod.words || [])
+      .some(word => word && text.includes(word.toLowerCase()));
+
+    const blocked =
+      (settings.automod.invites && hasInvite) ||
+      (settings.automod.links && hasLink) ||
+      hasBadWord;
+
+    if (blocked) {
+      await message.delete().catch(() => {});
+      const warning = await message.channel.send(
+        `${message.author} تم حذف رسالتك لمخالفتها قوانين السيرفر.`
+      );
+
+      setTimeout(() => warning.delete().catch(() => {}), 5000);
+      await sendLog(message.guild, `حذف رسالة مخالفة من <@${message.author.id}>`);
+    }
+  } catch (error) {
+    console.error("AUTOMOD ERROR:", error);
+  }
+});
+
+// =====================================
+// TICKET SYSTEM
+// =====================================
+
+const ticketCategories = {
+  support: "الدعم الفني",
+  complaint: "الشكاوى",
+  inquiry: "الاستفسارات"
+};
+
+function ticketPanel() {
+  const embed = new EmbedBuilder()
+    .setColor("#e21b2d")
+    .setTitle("NOVIX | مركز التذاكر")
+    .setDescription(
+      "أهلاً بك في نظام التذاكر.\nاختر القسم المناسب من القائمة لفتح تذكرة."
+    )
+    .setFooter({ text: "NOVIX TICKETS SYSTEM" });
+
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId("novix_ticket_select")
+    .setPlaceholder("اختر نوع التذكرة")
+    .addOptions(
+      {
+        label: "الدعم الفني",
+        value: "support",
+        description: "للمساعدة والمشاكل التقنية",
+        emoji: "🛠️"
+      },
+      {
+        label: "شكوى",
+        value: "complaint",
+        description: "لتقديم شكوى للإدارة",
+        emoji: "📩"
+      },
+      {
+        label: "استفسار",
+        value: "inquiry",
+        description: "للاستفسارات العامة",
+        emoji: "❔"
+      }
+    );
+
+  return {
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(menu)]
+  };
+}
+
+async function createTicket(interaction, category) {
+  const guild = interaction.guild;
+  const settings = await getSettings(guild.id);
+
+  const existing = await pool.query(
+    `SELECT channel_id FROM novix_tickets
+     WHERE guild_id=$1 AND user_id=$2 AND status='open'`,
+    [guild.id, interaction.user.id]
   );
 
-  if (!item) {
-    return res.status(403).send("Access denied.");
+  if (existing.rows.length >= Number(settings.tickets.maxOpen || 1)) {
+    return interaction.reply({
+      content: "لديك تذكرة مفتوحة بالفعل.",
+      ephemeral: true
+    });
   }
 
-  try {
-    if ((BigInt(item.permissions) & 0x20n) === 0n) {
-      return res.status(403).send("Manage Server required.");
+  const permissionOverwrites = [
+    {
+      id: guild.id,
+      deny: [PermissionsBitField.Flags.ViewChannel]
+    },
+    {
+      id: interaction.user.id,
+      allow: [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.SendMessages,
+        PermissionsBitField.Flags.ReadMessageHistory
+      ]
+    },
+    {
+      id: bot.user.id,
+      allow: [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.SendMessages,
+        PermissionsBitField.Flags.ManageChannels,
+        PermissionsBitField.Flags.ReadMessageHistory
+      ]
     }
-  } catch {
-    return res.status(403).send("Permission error.");
-  }
-
-  const guild = bot.guilds.cache.get(item.id);
-
-  if (!guild) {
-    return res.status(404).send(
-      "NOVIX is not in this server. Add the bot first."
-    );
-  }
-
-  req.guild = guild;
-
-  next();
-}
-
-// ==========================================
-// WEBSITE DESIGN
-// ==========================================
-
-function layout(title, content, user, lang = "ar") {
-  const rtl = lang === "ar";
-
-  const languageLink = user
-    ? `/dashboard?lang=${rtl ? "en" : "ar"}`
-    : `/?lang=${rtl ? "en" : "ar"}`;
-
-  return `<!DOCTYPE html>
-<html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-
-<title>${esc(title)} | NOVIX</title>
-
-<style>
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: #08090d;
-  color: #f5f5f7;
-  font-family: Arial, sans-serif;
-}
-
-header {
-  min-height: 75px;
-  padding: 15px 5%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: #101116;
-  border-bottom: 1px solid #292a33;
-  position: sticky;
-  top: 0;
-  z-index: 5;
-}
-
-.logo {
-  font-size: 28px;
-  font-weight: 900;
-  letter-spacing: 4px;
-  color: #ff424b;
-  text-decoration: none;
-}
-
-nav {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-main {
-  width: min(1120px, 92%);
-  margin: 32px auto;
-}
-
-.hero,
-.card {
-  background: linear-gradient(145deg, #171820, #101116);
-  border: 1px solid #2a2c36;
-  border-radius: 18px;
-  padding: 22px;
-  margin-bottom: 17px;
-}
-
-.hero {
-  text-align: center;
-  padding: 55px 20px;
-}
-
-h1 {
-  font-size: clamp(26px, 5vw, 42px);
-}
-
-h2 {
-  font-size: 20px;
-}
-
-.muted {
-  color: #a7a8b2;
-  line-height: 1.7;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns:
-    repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
-}
-
-.btn,
-button {
-  display: inline-block;
-  border: 0;
-  border-radius: 10px;
-  padding: 12px 17px;
-  background: #df303b;
-  color: white;
-  text-decoration: none;
-  font-weight: bold;
-  cursor: pointer;
-  font-size: 14px;
-}
-
-.secondary {
-  background: #292b35;
-}
-
-.toplink {
-  color: #ddd;
-  text-decoration: none;
-  padding: 10px;
-}
-
-input,
-textarea,
-select {
-  display: block;
-  width: 100%;
-  padding: 12px;
-  margin: 8px 0 15px;
-  background: #0b0c11;
-  border: 1px solid #383a46;
-  border-radius: 9px;
-  color: white;
-  font: inherit;
-}
-
-textarea {
-  min-height: 95px;
-}
-
-label {
-  display: block;
-  color: #ddd;
-  font-size: 14px;
-}
-
-small {
-  color: #aaa;
-}
-
-footer {
-  text-align: center;
-  color: #777;
-  padding: 25px;
-}
-
-@media(max-width:600px) {
-  header {
-    gap: 8px;
-    padding: 12px 4%;
-  }
-
-  nav {
-    gap: 4px;
-  }
-
-  .toplink {
-    padding: 7px;
-    font-size: 12px;
-  }
-}
-
-</style>
-</head>
-
-<body>
-
-<header>
-
-<a class="logo" href="/">NOVIX</a>
-
-<nav>
-${user ? `
-<span class="muted">${esc(user.username)}</span>
-<a class="toplink" href="/dashboard">
-${tr(lang, "لوحة التحكم", "Dashboard")}
-</a>
-<a class="toplink" href="/logout">
-${tr(lang, "خروج", "Logout")}
-</a>
-` : ""}
-
-<a class="toplink" href="${languageLink}">
-${tr(lang, "English", "العربية")}
-</a>
-</nav>
-
-</header>
-
-${content}
-
-<footer>
-NOVIX V4 · BUILT TO LEAD
-</footer>
-
-</body>
-</html>`;
-}
-
-// ==========================================
-// HOME PAGE
-// ==========================================
-
-app.get("/", (req, res) => {
-  const lang = language(req);
-
-  if (req.isAuthenticated()) {
-    return res.redirect(`/dashboard?lang=${lang}`);
-  }
-
-  const content = `
-  <main>
-
-  <section class="hero">
-
-  <div class="logo" style="font-size:75px">
-  NOVIX
-  </div>
-
-  <p class="muted">
-  NOT JUST A BOT. AN EXPERIENCE.
-  </p>
-
-  <h1>
-  ${tr(
-    lang,
-    "تحكم بسيرفرك بأسلوب جديد",
-    "A new way to manage your Discord server"
-  )}
-  </h1>
-
-  <p class="muted">
-  ${tr(
-    lang,
-    "لوحة تحكم عصرية لإدارة سيرفر Discord.",
-    "A modern dashboard for your Discord server."
-  )}
-  </p>
-
-  <a class="btn" href="/auth/discord">
-  ${tr(
-    lang,
-    "تسجيل الدخول عبر Discord",
-    "Login with Discord"
-  )}
-  </a>
-
-  </section>
-
-  </main>
-  `;
-
-  res.send(layout("Home", content, null, lang));
-});
-
-// ==========================================
-// AUTHENTICATION
-// ==========================================
-
-app.get(
-  "/auth/discord",
-  passport.authenticate("discord")
-);
-
-app.get(
-  "/auth/discord/callback",
-
-  passport.authenticate("discord", {
-    failureRedirect: "/"
-  }),
-
-  (req, res) => {
-    res.redirect("/dashboard");
-  }
-);
-
-// ==========================================
-// DASHBOARD
-// ==========================================
-
-app.get("/dashboard", loginRequired, (req, res) => {
-  const lang = language(req);
-
-  const guilds = (req.user.guilds || []).filter(g => {
-    try {
-      return (BigInt(g.permissions) & 0x20n) !== 0n;
-    } catch {
-      return false;
-    }
-  });
-
-  const cards = guilds.map(g => `
-    <section class="card">
-
-      <h2>${esc(g.name)}</h2>
-
-      <p class="muted">${g.id}</p>
-
-      <a class="btn"
-      href="/dashboard/${g.id}?lang=${lang}">
-      ${tr(lang, "إدارة السيرفر", "Manage Server")}
-      </a>
-
-    </section>
-  `).join("");
-
-  const content = `
-  <main>
-
-    <section class="card">
-
-      <h1>
-      ${tr(lang, "أهلًا", "Welcome")},
-      ${esc(req.user.username)}
-      </h1>
-
-      <p class="muted">
-      ${tr(
-        lang,
-        "اختر السيرفر الذي تريد إدارته.",
-        "Choose a server to manage."
-      )}
-      </p>
-
-    </section>
-
-    <div class="grid">
-
-      ${cards || `
-      <section class="card">
-      ${tr(
-        lang,
-        "لا توجد سيرفرات بصلاحية الإدارة.",
-        "No manageable servers found."
-      )}
-      </section>
-      `}
-
-    </div>
-
-  </main>
-  `;
-
-  res.send(layout("Dashboard", content, req.user, lang));
-});
-
-// ==========================================
-// SERVER SETTINGS PAGE
-// ==========================================
-
-app.get(
-  "/dashboard/:id",
-  loginRequired,
-  guildAccess,
-  async (req, res) => {
-
-    const guild = req.guild;
-    const s = await settingsFor(guild.id);
-    const lang = language(req, s);
-
-    const channels = [
-      ...guild.channels.cache.values()
-    ]
-      .filter(c => c.type === ChannelType.GuildText)
-      .map(c => ({
-        id: c.id,
-        name: "#" + c.name
-      }));
-
-    const roles = [
-      ...guild.roles.cache.values()
-    ]
-      .filter(r => !r.managed && r.id !== guild.id)
-      .map(r => ({
-        id: r.id,
-        name: r.name
-      }));
-
-    function options(items, selected, placeholder) {
-      return `
-      <option value="">${esc(placeholder)}</option>
-      ` + items.map(item => `
-      <option value="${item.id}"
-      ${item.id === selected ? "selected" : ""}>
-      ${esc(item.name)}
-      </option>
-      `).join("");
-    }
-
-    function form(inner, action = `/settings/${guild.id}`) {
-      return `
-      <form method="POST" action="${action}">
-
-      <input type="hidden" name="lang" value="${lang}">
-
-      ${inner}
-
-      <button type="submit">
-      ${tr(lang, "حفظ الإعدادات", "Save Settings")}
-      </button>
-
-      </form>
-      `;
-    }
-
-    const L = (ar, en) => tr(lang, ar, en);
-
-    const content = `
-    <main>
-
-    <section class="card">
-
-      <h1>${esc(guild.name)}</h1>
-
-      <p class="muted">
-      ${L("الأعضاء", "Members")}:
-      ${guild.memberCount ?? "—"}
-      </p>
-
-      <a class="toplink" href="/dashboard?lang=${lang}">
-      ← ${L("السيرفرات", "Servers")}
-      </a>
-
-    </section>
-
-    <div class="grid">
-
-    <!-- TICKETS -->
-
-    <section class="card">
-
-      <h2>🎟️ ${L("التكت", "Tickets")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("تفعيل التكت", "Enable Tickets")}
-
-      <select name="ticketEnabled">
-
-      <option value="true"
-      ${s.ticketEnabled ? "selected" : ""}>
-      ON
-      </option>
-
-      <option value="false"
-      ${!s.ticketEnabled ? "selected" : ""}>
-      OFF
-      </option>
-
-      </select>
-      </label>
-
-      <label>
-      ${L("روم التكت", "Ticket Channel")}
-
-      <select name="ticketChannel">
-      ${options(channels, s.ticketChannel, L("اختر رومًا", "Choose Channel"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("رتبة الدعم", "Support Role")}
-
-      <select name="supportRole">
-      ${options(roles, s.supportRole, L("بدون رتبة", "No Role"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("عنوان التكت", "Ticket Title")}
-
-      <input name="ticketTitle"
-      maxlength="100"
-      value="${esc(s.ticketTitle)}">
-      </label>
-
-      <label>
-      ${L("وصف التكت", "Ticket Description")}
-
-      <textarea name="ticketDescription">
-      ${esc(s.ticketDescription)}
-      </textarea>
-      </label>
-
-      `)}
-
-      <form method="POST" action="/tickets/${guild.id}">
-
-      <input type="hidden" name="lang" value="${lang}">
-
-      <button>
-      ${L("نشر لوحة التكت", "Publish Ticket Panel")}
-      </button>
-
-      </form>
-
-    </section>
-
-    <!-- WELCOME -->
-
-    <section class="card">
-
-      <h2>👋 ${L("الترحيب", "Welcome")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("روم الترحيب", "Welcome Channel")}
-
-      <select name="welcomeChannel">
-      ${options(channels, s.welcomeChannel, L("تعطيل", "Disabled"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("رسالة الترحيب", "Welcome Message")}
-
-      <textarea name="welcomeMessage">
-      ${esc(s.welcomeMessage)}
-      </textarea>
-      </label>
-
-      <small>{user} · {server} · {count}</small>
-
-      `)}
-
-    </section>
-
-    <!-- GOODBYE -->
-
-    <section class="card">
-
-      <h2>🚪 ${L("المغادرة", "Goodbye")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("روم المغادرة", "Goodbye Channel")}
-
-      <select name="goodbyeChannel">
-      ${options(channels, s.goodbyeChannel, L("تعطيل", "Disabled"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("رسالة المغادرة", "Goodbye Message")}
-
-      <textarea name="goodbyeMessage">
-      ${esc(s.goodbyeMessage)}
-      </textarea>
-      </label>
-
-      <small>{user} · {server} · {count}</small>
-
-      `)}
-
-    </section>
-
-    <!-- AUTO ROLE -->
-
-    <section class="card">
-
-      <h2>🎖️ ${L("الرتب التلقائية", "Auto Role")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("الرتبة عند دخول العضو", "Role on Join")}
-
-      <select name="autoRole">
-      ${options(roles, s.autoRole, L("تعطيل", "Disabled"))}
-      </select>
-      </label>
-
-      `)}
-
-    </section>
-
-    <!-- AUTO MESSAGE -->
-
-    <section class="card">
-
-      <h2>💬 ${L("الرسائل التلقائية", "Auto Messages")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("الروم", "Channel")}
-
-      <select name="autoMessageChannel">
-      ${options(channels, s.autoMessageChannel, L("تعطيل", "Disabled"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("نص الرسالة", "Message Text")}
-
-      <textarea name="autoMessageText">
-      ${esc(s.autoMessageText)}
-      </textarea>
-      </label>
-
-      <label>
-      ${L("الفاصل بالدقائق", "Interval in Minutes")}
-
-      <input
-      type="number"
-      min="15"
-      max="10080"
-      name="autoMessageMinutes"
-      value="${Number(s.autoMessageMinutes) || 60}">
-      </label>
-
-      `)}
-
-    </section>
-
-    <!-- EMBED -->
-
-    <section class="card">
-
-      <h2>📢 ${L("إنشاء Embed", "Create Embed")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("الروم", "Channel")}
-
-      <select name="embedChannel">
-      ${options(channels, "", L("اختر رومًا", "Choose Channel"))}
-      </select>
-      </label>
-
-      <label>
-      ${L("العنوان", "Title")}
-
-      <input name="embedTitle"
-      maxlength="256" required>
-      </label>
-
-      <label>
-      ${L("الوصف", "Description")}
-
-      <textarea name="embedDescription"
-      maxlength="4000" required></textarea>
-      </label>
-
-      `, `/embed/${guild.id}`)}
-
-    </section>
-
-    <!-- LANGUAGE -->
-
-    <section class="card">
-
-      <h2>🌐 ${L("اللغة", "Language")}</h2>
-
-      ${form(`
-
-      <label>
-      ${L("لغة لوحة التحكم", "Dashboard Language")}
-
-      <select name="language">
-
-      <option value="ar"
-      ${lang === "ar" ? "selected" : ""}>
-      العربية
-      </option>
-
-      <option value="en"
-      ${lang === "en" ? "selected" : ""}>
-      English
-      </option>
-
-      </select>
-      </label>
-
-      `)}
-
-    </section>
-
-    </div>
-    </main>
-    `;
-
-    res.send(layout("Server Settings", content, req.user, lang));
-  }
-);
-
-// ==========================================
-// SAVE SETTINGS
-// ==========================================
-
-app.post(
-  "/settings/:id",
-  loginRequired,
-  guildAccess,
-  async (req, res) => {
-
-    const b = req.body;
-    const patch = {};
-
-    const fields = [
-      "ticketChannel",
-      "supportRole",
-      "ticketTitle",
-      "ticketDescription",
-      "welcomeChannel",
-      "welcomeMessage",
-      "goodbyeChannel",
-      "goodbyeMessage",
-      "autoRole",
-      "autoMessageChannel",
-      "autoMessageText",
-      "language"
-    ];
-
-    for (const key of fields) {
-      if (Object.hasOwn(b, key)) {
-        patch[key] = String(b[key]).slice(0, 4000);
-      }
-    }
-
-    if (Object.hasOwn(b, "ticketEnabled")) {
-      patch.ticketEnabled = b.ticketEnabled === "true";
-    }
-
-    if (Object.hasOwn(b, "autoMessageMinutes")) {
-      patch.autoMessageMinutes = Math.max(
-        15,
-        Math.min(
-          10080,
-          Number(b.autoMessageMinutes) || 60
-        )
-      );
-    }
-
-    await updateSettings(req.guild.id, patch);
-
-    res.redirect(
-      `/dashboard/${req.guild.id}?lang=${patch.language || b.lang || "ar"}`
-    );
-  }
-);
-
-// ==========================================
-// CREATE EMBED
-// ==========================================
-
-app.post(
-  "/embed/:id",
-  loginRequired,
-  guildAccess,
-  async (req, res) => {
-
-    const guild = req.guild;
-
-    const channel = guild.channels.cache.get(
-      req.body.embedChannel
-    );
-
-    if (!channel || !channel.isTextBased()) {
-      return res.status(400).send("Invalid channel.");
-    }
-
-    const title = String(
-      req.body.embedTitle || ""
-    ).slice(0, 256);
-
-    const description = String(
-      req.body.embedDescription || ""
-    ).slice(0, 4000);
-
-    await channel.send({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xe33442)
-          .setTitle(title)
-          .setDescription(description)
+  ];
+
+  if (settings.tickets.supportRole) {
+    permissionOverwrites.push({
+      id: settings.tickets.supportRole,
+      allow: [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.SendMessages,
+        PermissionsBitField.Flags.ReadMessageHistory
       ]
     });
-
-    res.redirect(
-      `/dashboard/${guild.id}?lang=${req.body.lang || "ar"}`
-    );
   }
-);
 
-// ==========================================
-// TICKET PANEL
-// ==========================================
+  const channel = await guild.channels.create({
+    name: `ticket-${interaction.user.username}`.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 90),
+    type: ChannelType.GuildText,
+    parent: settings.tickets.category || null,
+    permissionOverwrites
+  });
 
-app.post(
-  "/tickets/:id",
-  loginRequired,
-  guildAccess,
-  async (req, res) => {
+  await pool.query(
+    `INSERT INTO novix_tickets
+     (channel_id,guild_id,user_id,category)
+     VALUES($1,$2,$3,$4)`,
+    [channel.id, guild.id, interaction.user.id, category]
+  );
 
-    const guild = req.guild;
-    const s = await settingsFor(guild.id);
+  const closeButton = new ButtonBuilder()
+    .setCustomId("novix_ticket_close")
+    .setLabel("إغلاق التذكرة")
+    .setEmoji("🔒")
+    .setStyle(ButtonStyle.Danger);
 
-    if (!s.ticketEnabled) {
-      return res.status(400).send("Tickets are disabled.");
-    }
+  const claimButton = new ButtonBuilder()
+    .setCustomId("novix_ticket_claim")
+    .setLabel("استلام التذكرة")
+    .setEmoji("🙋")
+    .setStyle(ButtonStyle.Success);
 
-    const channel = guild.channels.cache.get(
-      s.ticketChannel
-    );
+  const row = new ActionRowBuilder().addComponents(
+    claimButton,
+    closeButton
+  );
 
-    if (!channel || !channel.isTextBased()) {
-      return res.status(400).send(
-        "Choose a ticket channel first."
-      );
-    }
+  const roleMention = settings.tickets.supportRole
+    ? `<@&${settings.tickets.supportRole}>`
+    : "";
 
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId("novix_ticket_open")
-        .setLabel("Open Ticket / فتح تذكرة")
-        .setEmoji("🎟️")
-        .setStyle(ButtonStyle.Danger)
-    );
+  await channel.send({
+    content: `${interaction.user} ${roleMention}`,
+    embeds: [
+      new EmbedBuilder()
+        .setColor("#e21b2d")
+        .setTitle(ticketCategories[category])
+        .setDescription(
+          `مرحباً ${interaction.user}.\nاكتب تفاصيل طلبك هنا وسيقوم فريق الإدارة بمساعدتك.`
+        )
+        .setFooter({ text: "NOVIX TICKET SYSTEM" })
+    ],
+    components: [row]
+  });
 
-    await channel.send({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xe33442)
-          .setTitle(s.ticketTitle || "NOVIX SUPPORT")
-          .setDescription(s.ticketDescription || "Open a ticket.")
-      ],
-      components: [row]
+  await interaction.reply({
+    content: `تم فتح تذكرتك: ${channel}`,
+    ephemeral: true
+  });
+
+  await sendLog(guild, `تم فتح تذكرة بواسطة <@${interaction.user.id}>`);
+}
+
+async function closeTicket(interaction) {
+  const result = await pool.query(
+    "SELECT * FROM novix_tickets WHERE channel_id=$1",
+    [interaction.channel.id]
+  );
+
+  if (!result.rows.length) {
+    return interaction.reply({
+      content: "هذه القناة ليست تذكرة NOVIX.",
+      ephemeral: true
     });
-
-    res.redirect(
-      `/dashboard/${guild.id}?lang=${req.body.lang || "ar"}`
-    );
   }
-);
 
-// ==========================================
-// TICKET INTERACTIONS
-// ==========================================
+  const ticket = result.rows[0];
+  const isOwner = ticket.user_id === interaction.user.id;
+  const isStaff = interaction.member.permissions.has(
+    PermissionsBitField.Flags.ManageChannels
+  );
 
-bot.on(Events.InteractionCreate, async interaction => {
+  if (!isOwner && !isStaff) {
+    return interaction.reply({
+      content: "لا تملك صلاحية إغلاق هذه التذكرة.",
+      ephemeral: true
+    });
+  }
+
+  await pool.query(
+    "UPDATE novix_tickets SET status='closed' WHERE channel_id=$1",
+    [interaction.channel.id]
+  );
+
+  await interaction.channel.permissionOverwrites.edit(ticket.user_id, {
+    SendMessages: false
+  }).catch(() => {});
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("novix_ticket_reopen")
+      .setLabel("إعادة فتح")
+      .setStyle(ButtonStyle.Success),
+
+    new ButtonBuilder()
+      .setCustomId("novix_ticket_delete")
+      .setLabel("حذف التذكرة")
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  await interaction.reply({
+    content: "تم إغلاق التذكرة.",
+    components: [row]
+  });
+
+  await sendLog(interaction.guild, `تم إغلاق تذكرة ${interaction.channel}`);
+}
+
+// =====================================
+// INTERACTIONS
+// =====================================
+
+bot.on("interactionCreate", async interaction => {
   try {
+    if (interaction.isStringSelectMenu() &&
+        interaction.customId === "novix_ticket_select") {
+      return createTicket(interaction, interaction.values[0]);
+    }
 
-    if (!interaction.isButton()) return;
+    if (interaction.isButton()) {
+      const id = interaction.customId;
 
-    // OPEN TICKET
-    if (interaction.customId === "novix_ticket_open") {
-
-      if (!interaction.guild) return;
-
-      const guild = interaction.guild;
-      const member = interaction.member;
-
-      const existing = guild.channels.cache.find(channel =>
-        channel.type === ChannelType.GuildText &&
-        channel.topic === `NOVIX_TICKET_OWNER:${member.id}`
-      );
-
-      if (existing) {
-        return interaction.reply({
-          content: `لديك تكت مفتوح بالفعل: ${existing}`,
-          ephemeral: true
-        });
+      if (id === "novix_ticket_close") {
+        return closeTicket(interaction);
       }
 
-      const settings = await settingsFor(guild.id);
+      if (id === "novix_ticket_claim") {
+        const result = await pool.query(
+          "UPDATE novix_tickets SET claimed_by=$1 WHERE channel_id=$2 AND status='open' RETURNING *",
+          [interaction.user.id, interaction.channel.id]
+        );
 
-      if (!settings.ticketEnabled) {
-        return interaction.reply({
-          content: "نظام التكت معطل حاليًا.",
-          ephemeral: true
-        });
-      }
-
-      await interaction.deferReply({
-        ephemeral: true
-      });
-
-      const overwrites = [
-        {
-          id: guild.id,
-          deny: [PermissionFlagsBits.ViewChannel]
-        },
-        {
-          id: member.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory
-          ]
-        },
-        {
-          id: bot.user.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ManageChannels,
-            PermissionFlagsBits.ReadMessageHistory
-          ]
+        if (!result.rows.length) {
+          return interaction.reply({
+            content: "التذكرة مغلقة أو تم استلامها مسبقاً.",
+            ephemeral: true
+          });
         }
-      ];
 
-      if (settings.supportRole) {
-        overwrites.push({
-          id: settings.supportRole,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory
-          ]
+        return interaction.reply(`تم استلام التذكرة بواسطة ${interaction.user}.`);
+      }
+
+      if (id === "novix_ticket_reopen") {
+        const result = await pool.query(
+          "SELECT * FROM novix_tickets WHERE channel_id=$1",
+          [interaction.channel.id]
+        );
+
+        if (!result.rows.length) {
+          return interaction.reply({ content: "التذكرة غير موجودة.", ephemeral: true });
+        }
+
+        const ticket = result.rows[0];
+        const staff = interaction.member.permissions.has(
+          PermissionsBitField.Flags.ManageChannels
+        );
+
+        if (ticket.user_id !== interaction.user.id && !staff) {
+          return interaction.reply({ content: "لا تملك الصلاحية.", ephemeral: true });
+        }
+
+        await pool.query(
+          "UPDATE novix_tickets SET status='open' WHERE channel_id=$1",
+          [interaction.channel.id]
+        );
+
+        await interaction.channel.permissionOverwrites.edit(ticket.user_id, {
+          ViewChannel: true,
+          SendMessages: true
+        });
+
+        return interaction.reply("تمت إعادة فتح التذكرة.");
+      }
+
+      if (id === "novix_ticket_delete") {
+        if (!interaction.member.permissions.has(
+          PermissionsBitField.Flags.ManageChannels
+        )) {
+          return interaction.reply({ content: "هذه العملية للإدارة فقط.", ephemeral: true });
+        }
+
+        await interaction.reply("سيتم حذف التذكرة.");
+        await pool.query(
+          "DELETE FROM novix_tickets WHERE channel_id=$1",
+          [interaction.channel.id]
+        );
+
+        setTimeout(() => interaction.channel.delete().catch(() => {}), 2000);
+        return;
+      }
+
+      if (id === "novix_suggestion_yes" ||
+          id === "novix_suggestion_no") {
+        await interaction.reply({
+          content: "تم تسجيل تفاعلك مع الاقتراح.",
+          ephemeral: true
+        });
+      }
+    }
+
+    if (interaction.isChatInputCommand()) {
+      const command = interaction.commandName;
+
+      if (command === "ticket-panel") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+          return interaction.reply({ content: "للإدارة فقط.", ephemeral: true });
+        }
+
+        return interaction.reply(ticketPanel());
+      }
+
+      if (command === "say") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
+          return interaction.reply({ content: "ليس لديك صلاحية.", ephemeral: true });
+        }
+
+        const text = interaction.options.getString("message");
+        await interaction.channel.send(text);
+        return interaction.reply({ content: "تم إرسال الرسالة.", ephemeral: true });
+      }
+
+      if (command === "clear") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
+          return interaction.reply({ content: "ليس لديك صلاحية.", ephemeral: true });
+        }
+
+        const amount = interaction.options.getInteger("amount");
+        const deleted = await interaction.channel.bulkDelete(amount, true);
+
+        return interaction.reply({
+          content: `تم حذف ${deleted.size} رسالة.`,
+          ephemeral: true
         });
       }
 
-      const ticket = await guild.channels.create({
-        name: `ticket-${member.user.username}`
-          .toLowerCase()
-          .replace(/[^a-z0-9-]/g, "")
-          .slice(0, 90),
-        type: ChannelType.GuildText,
-        topic: `NOVIX_TICKET_OWNER:${member.id}`,
-        permissionOverwrites: overwrites
-      });
+      if (command === "ban") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+          return interaction.reply({ content: "ليس لديك صلاحية.", ephemeral: true });
+        }
 
-      const closeRow = new ActionRowBuilder()
-        .addComponents(
+        const user = interaction.options.getUser("user");
+        const reason = interaction.options.getString("reason") || "بدون سبب";
+
+        await interaction.guild.members.ban(user.id, { reason });
+        return interaction.reply(`تم حظر ${user.tag}.`);
+      }
+
+      if (command === "kick") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
+          return interaction.reply({ content: "ليس لديك صلاحية.", ephemeral: true });
+        }
+
+        const user = interaction.options.getUser("user");
+        const member = await interaction.guild.members.fetch(user.id);
+        await member.kick("NOVIX moderation");
+
+        return interaction.reply(`تم طرد ${user.tag}.`);
+      }
+
+      if (command === "suggest") {
+        const settings = await getSettings(interaction.guild.id);
+
+        if (!settings.suggestions.enabled || !settings.suggestions.channel) {
+          return interaction.reply({
+            content: "نظام الاقتراحات غير مفعل.",
+            ephemeral: true
+          });
+        }
+
+        const channel = interaction.guild.channels.cache.get(settings.suggestions.channel);
+        if (!channel) {
+          return interaction.reply({
+            content: "روم الاقتراحات غير موجود.",
+            ephemeral: true
+          });
+        }
+
+        const suggestion = interaction.options.getString("text");
+
+        const embed = new EmbedBuilder()
+          .setColor("#e21b2d")
+          .setTitle("اقتراح جديد")
+          .setDescription(suggestion)
+          .setFooter({ text: `بواسطة ${interaction.user.tag}` })
+          .setTimestamp();
+
+        const row = new ActionRowBuilder().addComponents(
           new ButtonBuilder()
-            .setCustomId("novix_ticket_close")
-            .setLabel("Close Ticket / إغلاق")
-            .setEmoji("🔒")
+            .setCustomId("novix_suggestion_yes")
+            .setLabel("موافق")
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId("novix_suggestion_no")
+            .setLabel("غير موافق")
             .setStyle(ButtonStyle.Danger)
         );
 
-      await ticket.send({
-        content:
-          `${member} ` +
-          (settings.supportRole
-            ? `<@&${settings.supportRole}>`
-            : ""),
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xe33442)
-            .setTitle("NOVIX SUPPORT")
-            .setDescription(
-              `أهلًا ${member}!\n\n` +
-              "يرجى توضيح مشكلتك وسيتم الرد عليك قريبًا."
-            )
-            .setFooter({
-              text: "NOVIX V4 SUPPORT SYSTEM"
-            })
-        ],
-        components: [closeRow],
-        allowedMentions: {
-          users: [member.id],
-          roles: settings.supportRole
-            ? [settings.supportRole]
-            : []
-        }
-      });
+        await channel.send({ embeds: [embed], components: [row] });
 
-      await interaction.editReply({
-        content: `تم إنشاء تذكرتك بنجاح: ${ticket}`
-      });
-    }
-
-    // CLOSE TICKET
-    if (interaction.customId === "novix_ticket_close") {
-
-      const channel = interaction.channel;
-
-      if (!channel || !channel.topic ||
-          !channel.topic.startsWith("NOVIX_TICKET_OWNER:")) {
         return interaction.reply({
-          content: "هذه ليست تذكرة NOVIX.",
+          content: "تم إرسال اقتراحك.",
           ephemeral: true
         });
-      }
+}
 
-      const ownerId = channel.topic.split(":")[1];
+      if (command === "giveaway") {
+        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+          return interaction.reply({ content: "للإدارة فقط.", ephemeral: true });
+        }
 
-      const isOwner = interaction.user.id === ownerId;
+        const prize = interaction.options.getString("prize");
+        const minutes = interaction.options.getInteger("minutes");
 
-      const isStaff =
-        interaction.memberPermissions?.has(
-          PermissionFlagsBits.ManageChannels
-        ) ||
-        interaction.memberPermissions?.has(
-          PermissionFlagsBits.Administrator
-        ) ||
-        interaction.member.roles?.cache?.some(role =>
-          role.permissions.has(
-            PermissionFlagsBits.ManageChannels
-          )
+        const end = new Date(Date.now() + minutes * 60000);
+
+        const embed = new EmbedBuilder()
+          .setColor("#e21b2d")
+          .setTitle("NOVIX GIVEAWAY")
+          .setDescription(`الجائزة: **${prize}**\nاضغط 🎉 للمشاركة.\nينتهي: <t:${Math.floor(end.getTime() / 1000)}:R>`)
+          .setTimestamp(end);
+
+        const message = await interaction.channel.send({
+          embeds: [embed]
+        });
+
+        await message.react("🎉");
+
+        await pool.query(
+          `INSERT INTO novix_giveaways
+           (message_id,guild_id,channel_id,prize,ends_at)
+           VALUES($1,$2,$3,$4,$5)`,
+          [message.id, interaction.guild.id, interaction.channel.id, prize, end]
         );
 
-      if (!isOwner && !isStaff) {
-        return interaction.reply({
-          content: "ليس لديك صلاحية إغلاق هذه التذكرة.",
+        await interaction.reply({
+          content: "تم إنشاء السحب.",
           ephemeral: true
         });
       }
-
-      await interaction.reply({
-        content: "سيتم إغلاق التذكرة خلال 5 ثوانٍ..."
-      });
-
-      setTimeout(async () => {
-        try {
-          await channel.delete("NOVIX Ticket Closed");
-        } catch (error) {
-          console.error("Ticket close error:", error);
-        }
-      }, 5000);
     }
-
   } catch (error) {
-    console.error("NOVIX Interaction Error:", error);
+    console.error("INTERACTION ERROR:", error);
 
-    if (interaction.isRepliable() && !interaction.replied &&
-        !interaction.deferred) {
+    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({
         content: "حدث خطأ أثناء تنفيذ العملية.",
         ephemeral: true
@@ -1271,255 +787,500 @@ bot.on(Events.InteractionCreate, async interaction => {
   }
 });
 
+// =====================================
+// GIVEAWAY CHECKER
+// =====================================
 
-// ==========================================
-// WELCOME SYSTEM
-// ==========================================
+async function checkGiveaways() {
+  const result = await pool.query(
+    "SELECT * FROM novix_giveaways WHERE ended=false AND ends_at <= NOW()"
+  );
 
-bot.on(Events.GuildMemberAdd, async member => {
-  try {
-
-    const settings = await settingsFor(member.guild.id);
-
-    // AUTO ROLE
-    if (settings.autoRole) {
-      const role = member.guild.roles.cache.get(
-        settings.autoRole
-      );
-
-      if (role) {
-        await member.roles.add(role).catch(error => {
-          console.error("NOVIX Auto Role Error:", error);
-        });
-      }
-    }
-
-    // WELCOME MESSAGE
-    if (settings.welcomeChannel) {
-
-      const channel = member.guild.channels.cache.get(
-        settings.welcomeChannel
-      );
-
-      if (channel && channel.isTextBased()) {
-
-        const message = templateMessage(
-          settings.welcomeMessage,
-          member
-        );
-
-        await channel.send({
-          content: message,
-          allowedMentions: {
-            users: [member.id]
-          }
-        });
-      }
-    }
-
-  } catch (error) {
-    console.error("NOVIX Welcome Error:", error);
-  }
-});
-
-
-// ==========================================
-// GOODBYE SYSTEM
-// ==========================================
-
-bot.on(Events.GuildMemberRemove, async member => {
-  try {
-
-    const settings = await settingsFor(member.guild.id);
-
-    if (!settings.goodbyeChannel) return;
-
-    const channel = member.guild.channels.cache.get(
-      settings.goodbyeChannel
-    );
-
-    if (!channel || !channel.isTextBased()) return;
-
-    const message = templateMessage(
-      settings.goodbyeMessage,
-      member
-    );
-
-    await channel.send({
-      content: message,
-      allowedMentions: {
-        users: []
-      }
-    });
-
-  } catch (error) {
-    console.error("NOVIX Goodbye Error:", error);
-  }
-});
-
-
-// ==========================================
-// AUTO MESSAGE SYSTEM
-// ==========================================
-
-async function runAutoMessages() {
-
-  for (const guild of bot.guilds.cache.values()) {
-
+  for (const giveaway of result.rows) {
     try {
+      const channel = await bot.channels.fetch(giveaway.channel_id);
+      if (!channel) continue;
 
-      const settings = await settingsFor(guild.id);
+      const message = await channel.messages.fetch(giveaway.message_id);
+      const reaction = message.reactions.cache.get("🎉");
 
-      if (
-        !settings.autoMessageChannel ||
-        !settings.autoMessageText
-      ) continue;
+      const users = reaction
+        ? await reaction.users.fetch()
+        : null;
 
-      const channel = guild.channels.cache.get(
-        settings.autoMessageChannel
+      const participants = users
+        ? users.filter(user => !user.bot).map(user => user.id)
+        : [];
+
+      const winner = participants.length
+        ? participants[Math.floor(Math.random() * participants.length)]
+        : null;
+
+      await channel.send(
+        winner
+          ? `🎉 الفائز بجائزة **${giveaway.prize}** هو <@${winner}>!`
+          : `انتهى السحب **${giveaway.prize}** دون مشاركين.`
       );
 
-      if (!channel || !channel.isTextBased()) continue;
-
-      const interval =
-        (Number(settings.autoMessageMinutes) || 60) *
-        60 * 1000;
-
-      const lastSent =
-        autoMessageLastSent.get(guild.id) || 0;
-
-      if (Date.now() - lastSent < interval) continue;
-
-      await channel.send({
-        content: settings.autoMessageText
-      });
-
-      autoMessageLastSent.set(guild.id, Date.now());
-
+      await pool.query(
+        "UPDATE novix_giveaways SET ended=true WHERE message_id=$1",
+        [giveaway.message_id]
+      );
     } catch (error) {
-      console.error("NOVIX Auto Message Error:", error);
+      console.error("GIVEAWAY ERROR:", error);
     }
   }
 }
 
+setInterval(checkGiveaways, 30000);
 
-// ==========================================
-// BOT READY
-// ==========================================
+// =====================================
+// SLASH COMMANDS
+// =====================================
 
-bot.once(Events.ClientReady, async client => {
+const commands = [
+  new SlashCommandBuilder()
+    .setName("ticket-panel")
+    .setDescription("إرسال لوحة التكت"),
 
-  console.log("--------------------------------");
-  console.log("NOVIX V4 IS ONLINE");
-  console.log(`Bot: ${client.user.tag}`);
-  console.log(`Servers: ${client.guilds.cache.size}`);
-  console.log("--------------------------------");
+  new SlashCommandBuilder()
+    .setName("say")
+    .setDescription("إرسال رسالة")
+    .addStringOption(o =>
+      o.setName("message").setDescription("الرسالة").setRequired(true)
+    ),
 
-  client.user.setPresence({
-    activities: [
-      {
-        name: "NOVIX V4 | BUILT TO LEAD",
-        type: 3
-      }
-    ],
-    status: "online"
-  });
+  new SlashCommandBuilder()
+    .setName("clear")
+    .setDescription("حذف رسائل")
+    .addIntegerOption(o =>
+      o.setName("amount")
+        .setDescription("العدد من 1 إلى 100")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true)
+    ),
 
-  setInterval(runAutoMessages, 60 * 1000);
+  new SlashCommandBuilder()
+    .setName("ban")
+    .setDescription("حظر عضو")
+    .addUserOption(o =>
+      o.setName("user").setDescription("العضو").setRequired(true)
+    )
+    .addStringOption(o =>
+      o.setName("reason").setDescription("السبب")
+    ),
 
+  new SlashCommandBuilder()
+    .setName("kick")
+    .setDescription("طرد عضو")
+    .addUserOption(o =>
+      o.setName("user").setDescription("العضو").setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("suggest")
+    .setDescription("إرسال اقتراح")
+    .addStringOption(o =>
+      o.setName("text").setDescription("الاقتراح").setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("giveaway")
+    .setDescription("إنشاء سحب")
+    .addStringOption(o =>
+      o.setName("prize").setDescription("الجائزة").setRequired(true)
+    )
+    .addIntegerOption(o =>
+      o.setName("minutes").setDescription("المدة بالدقائق").setMinValue(1).setRequired(true)
+    )
+].map(command => command.toJSON());
+
+async function registerCommands() {
+  const rest = new REST({ version: "10" })
+    .setToken(process.env.DISCORD_BOT_TOKEN);
+
+  await rest.put(
+    Routes.applicationCommands(process.env.DISCORD_CLIENT_ID),
+    { body: commands }
+  );
+
+  console.log("NOVIX COMMANDS REGISTERED");
+}
+
+// =====================================
+// DASHBOARD DESIGN
+// =====================================
+
+const css = `
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap');
+
+*{box-sizing:border-box}
+body{
+ margin:0;background:#090909;color:#fff;
+ font-family:Cairo,Inter,sans-serif
+}
+.topbar{
+ height:75px;background:#111;border-bottom:1px solid #292929;
+ display:flex;align-items:center;justify-content:space-between;
+ padding:0 22px;position:sticky;top:0;z-index:10
+}
+.logo{color:#ed1c24;font-size:28px;font-weight:800;letter-spacing:3px}
+.menu{
+ background:#1c1c1c;color:white;border:1px solid #333;
+ border-radius:10px;padding:9px 15px;font-size:23px
+}
+.layout{display:flex;min-height:calc(100vh - 75px)}
+.sidebar{
+ width:250px;background:#101010;border-left:1px solid #292929;
+ padding:18px 13px
+}
+.sidebar a{
+ display:block;padding:12px 14px;margin-bottom:7px;
+ border-radius:10px;color:#aaa;text-decoration:none
+}
+.sidebar a:hover{background:#321014;color:#ff4b52}
+.sidebar.closed{display:none}
+.main{flex:1;padding:28px;max-width:1400px;margin:auto;width:100%}
+.card{
+ background:#151515;border:1px solid #292929;
+ border-radius:16px;padding:22px;margin-bottom:18px
+}
+.grid{
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+ gap:16px
+}
+.btn{
+ display:inline-block;background:#d71920;color:#fff;
+ padding:12px 20px;border:0;border-radius:10px;
+ text-decoration:none;font-family:inherit;font-weight:700;cursor:pointer
+}
+.input{
+ width:100%;padding:13px;margin:8px 0 17px;
+ background:#0b0b0b;border:1px solid #333;
+ border-radius:10px;color:white;font-family:inherit
+}
+label{display:block;color:#ddd}
+.guild{
+ background:#151515;border:1px solid #292929;
+ border-radius:13px;padding:15px;margin-bottom:12px;
+ display:flex;align-items:center;gap:14px
+}
+.guild img{width:48px;height:48px;border-radius:50%}
+@media(max-width:800px){
+ .sidebar{
+  position:fixed;right:0;top:75px;bottom:0;
+  z-index:20;overflow-y:auto
+ }
+ .main{padding:16px}
+}
+`;
+
+function page(title, content, user) {
+  return `
+  <!doctype html>
+  <html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>${escapeHtml(title)} | NOVIX</title>
+    <style>${css}</style>
+  </head>
+  <body>
+    <header class="topbar">
+      <button class="menu" onclick="document.getElementById('side').classList.toggle('closed')">☰</button>
+      <div class="logo">NOVIX</div>
+      <div>${escapeHtml(user?.username || "Dashboard")}</div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" id="side">
+        <a href="/dashboard">الرئيسية</a>
+        <a href="/dashboard">السيرفرات</a>
+        <a href="/logout">تسجيل الخروج</a>
+      </aside>
+      <main class="main">${content}</main>
+    </div>
+  </body>
+  </html>`;
+}
+
+// =====================================
+// AUTH
+// =====================================
+
+app.get("/", (req, res) => {
+  res.send(page("Home", `
+    <div class="card">
+      <h1 class="logo">NOVIX</h1>
+      <h2>Discord Management System</h2>
+      <p>إدارة سيرفرك بطريقة أسهل.</p>
+      <a class="btn" href="/auth/discord">تسجيل الدخول عبر Discord</a>
+      <a class="btn" href="/invite">إضافة البوت</a>
+    </div>
+  `));
 });
 
+app.get("/auth/discord", passport.authenticate("discord"));
 
-// ==========================================
-// LOGOUT
-// ==========================================
+app.get("/auth/discord/callback",
+  passport.authenticate("discord", { failureRedirect: "/" }),
+  (req, res) => res.redirect("/dashboard")
+);
 
-app.get("/logout", (req, res, next) => {
-
-  req.logout(error => {
-
-    if (error) return next(error);
-
-    req.session.destroy(() => {
-      res.redirect("/");
-    });
-
-  });
-
+app.get("/logout", (req, res) => {
+  req.logout(() => res.redirect("/"));
 });
 
+app.get("/invite", (req, res) => {
+  const url =
+    `https://discord.com/oauth2/authorize?client_id=${process.env.DISCORD_CLIENT_ID}&permissions=8&scope=bot%20applications.commands`;
 
-// ==========================================
-// HEALTH CHECK
-// ==========================================
+  res.redirect(url);
+});
+
+function loginRequired(req, res, next) {
+  if (!req.isAuthenticated()) return res.redirect("/");
+  next();
+}
+
+function canManage(req, guildId) {
+  const guild = req.user.guilds.find(g => g.id === guildId);
+  if (!guild) return false;
+
+  const permissions = BigInt(guild.permissions || "0");
+
+  return (permissions & 8n) === 8n ||
+         (permissions & 32n) === 32n;
+}
+
+// =====================================
+// DASHBOARD
+// =====================================
+
+app.get("/dashboard", loginRequired, (req, res) => {
+  const guilds = (req.user.guilds || []).filter(g => {
+    const p = BigInt(g.permissions || "0");
+    return (p & 8n) === 8n || (p & 32n) === 32n;
+  });
+
+  const cards = guilds.map(g => `
+    <div class="guild">
+      <img src="${
+        g.icon
+          ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png`
+          : "https://cdn.discordapp.com/embed/avatars/0.png"
+      }">
+      <strong>${escapeHtml(g.name)}</strong>
+      <a class="btn" href="/dashboard/${g.id}">إدارة</a>
+    </div>
+  `).join("");
+
+  res.send(page("Dashboard", `
+    <h1>لوحة تحكم NOVIX</h1>
+    <p>اختر السيرفر الذي تريد إدارته.</p>
+    ${cards || "<div class='card'>لا توجد سيرفرات متاحة.</div>"}
+  `, req.user));
+});
+
+app.get("/dashboard/:id", loginRequired, async (req, res) => {
+  const id = req.params.id;
+
+  if (!canManage(req, id)) return res.sendStatus(403);
+
+  const guild = bot.guilds.cache.get(id);
+  if (!guild) return res.send("البوت غير موجود في هذا السيرفر.");
+
+  const settings = await getSettings(id);
+
+  res.send(page(guild.name, `
+    <h1>${escapeHtml(guild.name)}</h1>
+
+    <div class="grid">
+      <div class="card"><h3>الأعضاء</h3><h1>${guild.memberCount}</h1></div>
+      <div class="card"><h3>القنوات</h3><h1>${guild.channels.cache.size}</h1></div>
+      <div class="card"><h3>الرتب</h3><h1>${guild.roles.cache.size}</h1></div>
+    </div>
+
+    <form method="POST" action="/dashboard/${id}/save">
+
+      <div class="card">
+        <h2>Welcome | الترحيب</h2>
+        <label><input type="checkbox" name="welcomeEnabled" ${settings.welcome.enabled ? "checked" : ""}> تفعيل الترحيب</label>
+        <label>روم الترحيب ID</label>
+        <input class="input" name="welcomeChannel" value="${escapeHtml(settings.welcome.channel)}">
+        <label>رسالة الترحيب</label>
+        <textarea class="input" name="welcomeMessage">${escapeHtml(settings.welcome.message)}</textarea>
+      </div>
+
+      <div class="card">
+        <h2>Goodbye | المغادرة</h2>
+        <label><input type="checkbox" name="goodbyeEnabled" ${settings.goodbye.enabled ? "checked" : ""}> تفعيل المغادرة</label>
+        <label>روم المغادرة ID</label>
+        <input class="input" name="goodbyeChannel" value="${escapeHtml(settings.goodbye.channel)}">
+        <label>رسالة المغادرة</label>
+        <textarea class="input" name="goodbyeMessage">${escapeHtml(settings.goodbye.message)}</textarea>
+      </div>
+
+      <div class="card">
+        <h2>Auto Roles | الرتب التلقائية</h2>
+        <label><input type="checkbox" name="autoroleEnabled" ${settings.autorole.enabled ? "checked" : ""}> تفعيل الرتبة</label>
+        <label>Role ID</label>
+        <input class="input" name="autoroleRole" value="${escapeHtml(settings.autorole.role)}">
+      </div>
+
+      <div class="card">
+        <h2>Tickets | التكت</h2>
+        <label><input type="checkbox" name="ticketsEnabled" ${settings.tickets.enabled ? "checked" : ""}> تفعيل النظام</label>
+        <label>تصنيف التكت ID</label>
+        <input class="input" name="ticketCategory" value="${escapeHtml(settings.tickets.category)}">
+        <label>رتبة الدعم ID</label>
+        <input class="input" name="supportRole" value="${escapeHtml(settings.tickets.supportRole)}">
+        <label>روم سجلات التكت ID</label>
+        <input class="input" name="ticketLog" value="${escapeHtml(settings.tickets.logChannel)}">
+        <label>الحد الأقصى للتكتات المفتوحة</label>
+        <input class="input" type="number" min="1" max="10" name="maxOpen" value="${settings.tickets.maxOpen}">
+        <p>بعد الحفظ استخدم الأمر /ticket-panel في السيرفر.</p>
+      </div>
+
+      <div class="card">
+        <h2>Auto Moderation | الحماية</h2>
+        <label><input type="checkbox" name="automodEnabled" ${settings.automod.enabled ? "checked" : ""}> تفعيل الحماية</label>
+        <label><input type="checkbox" name="links" ${settings.automod.links ? "checked" : ""}> منع الروابط</label>
+        <label><input type="checkbox" name="invites" ${settings.automod.invites ? "checked" : ""}> منع دعوات Discord</label>
+        <label>الكلمات الممنوعة، افصل بينها بفاصلة</label>
+        <input class="input" name="words" value="${escapeHtml((settings.automod.words || []).join(","))}">
+      </div>
+
+      <div class="card">
+        <h2>Logging | السجلات</h2>
+        <label><input type="checkbox" name="logsEnabled" ${settings.logs.enabled ? "checked" : ""}> تفعيل السجلات</label>
+        <label>روم السجلات ID</label>
+        <input class="input" name="logsChannel" value="${escapeHtml(settings.logs.channel)}">
+      </div>
+
+      <div class="card">
+        <h2>Suggestions | الاقتراحات</h2>
+        <label><input type="checkbox" name="suggestionsEnabled" ${settings.suggestions.enabled ? "checked" : ""}> تفعيل الاقتراحات</label>
+        <label>روم الاقتراحات ID</label>
+        <input class="input" name="suggestionsChannel" value="${escapeHtml(settings.suggestions.channel)}">
+        <p>بعد الحفظ استخدم الأمر /suggest.</p>
+      </div>
+
+      <button class="btn">حفظ جميع الإعدادات</button>
+    </form>
+  `, req.user));
+});
+
+app.post("/dashboard/:id/save", loginRequired, async (req, res) => {
+  const id = req.params.id;
+
+  if (!canManage(req, id)) return res.sendStatus(403);
+
+  const old = await getSettings(id);
+
+  const settings = {
+    ...old,
+
+    welcome: {
+      enabled: req.body.welcomeEnabled === "on",
+      channel: req.body.welcomeChannel || "",
+      message: req.body.welcomeMessage || old.welcome.message
+    },
+
+    goodbye: {
+      enabled: req.body.goodbyeEnabled === "on",
+      channel: req.body.goodbyeChannel || "",
+      message: req.body.goodbyeMessage || old.goodbye.message
+    },
+
+    autorole: {
+      enabled: req.body.autoroleEnabled === "on",
+      role: req.body.autoroleRole || ""
+    },
+
+    tickets: {
+      ...old.tickets,
+      enabled: req.body.ticketsEnabled === "on",
+      category: req.body.ticketCategory || "",
+      supportRole: req.body.supportRole || "",
+      logChannel: req.body.ticketLog || "",
+      maxOpen: Math.max(1, Math.min(10, Number(req.body.maxOpen) || 1))
+    },
+
+    automod: {
+      enabled: req.body.automodEnabled === "on",
+      links: req.body.links === "on",
+      invites: req.body.invites === "on",
+      words: String(req.body.words || "")
+        .split(",")
+        .map(w => w.trim())
+        .filter(Boolean)
+    },
+
+    logs: {
+      enabled: req.body.logsEnabled === "on",
+      channel: req.body.logsChannel || ""
+    },
+
+    suggestions: {
+      enabled: req.body.suggestionsEnabled === "on",
+      channel: req.body.suggestionsChannel || ""
+    }
+  };
+
+  await saveSettings(id, settings);
+  res.redirect(`/dashboard/${id}`);
+});
+
+// =====================================
+// HEALTH
+// =====================================
 
 app.get("/health", (req, res) => {
-
   res.json({
     name: "NOVIX",
-    version: "4.0.0",
-    status: "online",
-    bot: bot.isReady(),
-    servers: bot.guilds.cache.size
+    dashboard: "online",
+    bot: bot.isReady()
   });
-
 });
 
+// =====================================
+// START
+// =====================================
 
-// ==========================================
-// ERROR HANDLING
-// ==========================================
+async function start() {
+  const required = [
+    "DISCORD_CLIENT_ID",
+    "DISCORD_CLIENT_SECRET",
+    "DISCORD_BOT_TOKEN",
+    "SESSION_SECRET",
+    "CALLBACK_URL",
+    "DATABASE_URL"
+  ];
 
-process.on("unhandledRejection", error => {
-  console.error("NOVIX Unhandled Rejection:", error);
-});
-
-process.on("uncaughtException", error => {
-  console.error("NOVIX Uncaught Exception:", error);
-});
-
-
-// ==========================================
-// DATABASE + BOT + WEBSITE START
-// ==========================================
-
-async function startNOVIX() {
-
-  try {
-
-    console.log("NOVIX is starting...");
-
-    await initDatabase();
-
-    console.log("Database connected.");
-
-    if (!process.env.DISCORD_BOT_TOKEN) {
-      throw new Error("DISCORD_BOT_TOKEN is missing!");
+  for (const key of required) {
+    if (!process.env[key]) {
+      throw new Error(`${key} is missing`);
     }
-
-    await bot.login(process.env.DISCORD_BOT_TOKEN);
-
-    console.log("Discord bot login successful.");
-
-    const PORT = process.env.PORT || 3000;
-
-    app.listen(PORT, "0.0.0.0", () => {
-
-      console.log("--------------------------------");
-      console.log("NOVIX DASHBOARD IS RUNNING");
-      console.log(`PORT: ${PORT}`);
-      console.log("--------------------------------");
-
-    });
-
-  } catch (error) {
-
-    console.error("NOVIX STARTUP FAILED:", error);
-
-    process.exit(1);
-
   }
 
+  await initDatabase();
+  await registerCommands();
+
+  app.listen(PORT, () => {
+    console.log(`NOVIX DASHBOARD RUNNING ON ${PORT}`);
+  });
+
+  await bot.login(process.env.DISCORD_BOT_TOKEN);
 }
 
-startNOVIX();
+bot.once("ready", () => {
+  console.log(`NOVIX ONLINE: ${bot.user.tag}`);
+});
+
+start().catch(error => {
+  console.error("NOVIX START ERROR:", error);
+  process.exit(1);
+});
+    
