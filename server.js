@@ -27,11 +27,25 @@ const {
 // NOVIX CONFIG
 // =============================
 
-const app = express();
+const session = require("express-session");
 const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "").replace(/\/$/, "");
 const DB_FILE = path.join(__dirname, "database.json");
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
+app.set("trust proxy", 1);
+
+app.use(session({
+  secret: process.env.SESSION_SECRET || "novix-secret",
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: true,
+    httpOnly: true,
+    sameSite: "lax"
+  }
+}));
 function loadDB() {
   try {
     return JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
