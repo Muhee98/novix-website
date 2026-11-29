@@ -1379,30 +1379,38 @@ app.get("/dashboard/:guildId", requireLogin, async (req, res) => {
         <div class="box">
           <h3>التذاكر</h3>
 
-          <label>معرّف رتبة الدعم</label>
-          <input name="supportRole"
-            value="${escapeHTML(settings.supportRole)}">
+          <label>اختر رتبة الدعم</label>
+<select name="supportRole">
+  <option value="">اختر رتبة</option>
+  ${roleOptions(settings.supportRole)}
+</select>
 
-          <label>معرّف تصنيف التذاكر</label>
-          <input name="ticketCategory"
-            value="${escapeHTML(settings.ticketCategory)}">
+          <label>اختر تصنيف التذاكر</label>
+<select name="ticketCategory">
+  <option value="">اختر تصنيفًا</option>
+  ${categoryOptions(settings.ticketCategory)}
+</select>
 
-          <label>معرّف روم سجلات التذاكر</label>
-          <input name="ticketLog"
-            value="${escapeHTML(settings.ticketLog)}">
-        </div>
+          <label>اختر روم سجلات التذاكر</label>
+<select name="ticketLog">
+  <option value="">اختر رومًا</option>
+  ${channelOptions(settings.ticketLog)}
+</select>
 
         <div class="box">
           <h3>الاقتراحات والسجلات</h3>
 
-          <label>معرّف روم الاقتراحات</label>
-          <input name="suggestionChannel"
-            value="${escapeHTML(settings.suggestionChannel)}">
+          <label>اختر روم الاقتراحات</label>
+<select name="suggestionChannel">
+  <option value="">اختر رومًا</option>
+  ${channelOptions(settings.suggestionChannel)}
+</select>
 
-          <label>معرّف روم السجلات</label>
-          <input name="logsChannel"
-            value="${escapeHTML(settings.logsChannel)}">
-        </div>
+          <label>اختر روم السجلات</label>
+<select name="logsChannel">
+  <option value="">اختر رومًا</option>
+  ${channelOptions(settings.logsChannel)}
+</select>
 
         <div class="box">
           <h3>الحماية</h3>
