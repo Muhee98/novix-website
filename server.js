@@ -715,3 +715,14 @@ async function start() {
   app.listen(process.env.PORT || 3000, () => {
     console.log('NOVIX Dashboard is running');
   });
+  if (process.env.DISCORD_BOT_TOKEN) {
+    await client.login(process.env.DISCORD_BOT_TOKEN);
+  } else {
+    console.warn('DISCORD_BOT_TOKEN is not set');
+  }
+}
+
+start().catch(err => {
+  console.error('NOVIX startup failed:', err);
+  process.exit(1);
+});
