@@ -1286,7 +1286,16 @@ app.get("/dashboard/:guildId", requireLogin, async (req, res) => {
   );
 
   const settings = cfg(guildId);
+const botGuild = await client.guilds.fetch(guildId);
 
+const roles = await botGuild.roles.fetch();
+const channels = await botGuild.channels.fetch();
+
+const roleOptions = selected => roles
+  .filter(role => role.id !== guildId && !role.managed)
+  .map(role => `<option value="${role.id}" ${role.id === selected ? "selected" : ""}>${escapeHTML(role.name)}</option>`)
+  .join("");
+    
 const channelOptions = selected => channels
   .filter(channel => channel && channel.type === ChannelType.GuildText)
   .map(channel => `<option value="${channel.id}" ${channel.id === selected ? "selected" : ""}># ${escapeHTML(channel.name)}</option>`)
@@ -1461,8 +1470,6 @@ app.post("/dashboard/:guildId/save", requireLogin, (req, res) => {
   }
 
   const settings = cfg(guildId);
-
-  .join("");
 
   const fields = [
     "welcomeChannel",
